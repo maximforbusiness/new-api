@@ -4,6 +4,11 @@
   "private": false,
   "type": "module",
   "scripts": {
+    "hub:build": "bun scripts/hub-build.mjs",
+    "hub:serve": "bun scripts/hub-serve.mjs",
+    "hub:refresh": "bun scripts/hub-refresh.mjs",
+    "hub:audit": "node scripts/hub-audit.mjs",
+    "hub:preflight": "node scripts/hub-preflight.mjs",
     "dev": "rsbuild dev",
     "build": "rsbuild build",
     "build:check": "bun check -b && rsbuild build",
@@ -87,6 +92,7 @@
     "zustand": "^5.0.15"
   },
   "devDependencies": {
+    "@resvg/resvg-js": "^2.4.1",
     "@rsbuild/core": "^2.2.0",
     "@rsbuild/plugin-react": "^2.1.1",
     "@rsbuild/plugin-tailwindcss": "^2.0.3",

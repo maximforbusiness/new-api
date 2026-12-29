@@ -1,5 +1,18 @@
 {
   "translation": {
+    "Single request": "単一リクエスト",
+    "Batch of texts": "テキストの一括処理",
+    "Agent with cache": "キャッシュ利用エージェント",
+    "Workload presets": "負荷のプリセット",
+    "Guides": "ガイド",
+    "Calculator": "計算機",
+    "Source code": "ソースコード",
+    "Breadcrumbs": "パンくずリスト",
+    "Model catalog": "モデルカタログ",
+    "Compare costs": "費用を比較",
+    "First request": "最初のリクエスト",
+    "Media": "メディア",
+    "Local JSON file": "ローカル JSON ファイル",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

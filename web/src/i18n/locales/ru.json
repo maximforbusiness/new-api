@@ -1,5 +1,18 @@
 {
   "translation": {
+    "Single request": "Один запрос",
+    "Batch of texts": "Пакет текстов",
+    "Agent with cache": "Агент с кэшем",
+    "Workload presets": "Примеры нагрузки",
+    "Guides": "Инструкции",
+    "Calculator": "Калькулятор",
+    "Source code": "Исходный код",
+    "Breadcrumbs": "Путь по сайту",
+    "Model catalog": "Каталог моделей",
+    "Compare costs": "Сравнить расходы",
+    "First request": "Первый запрос",
+    "Media": "Медиа",
+    "Local JSON file": "Локальный файл JSON",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

@@ -1,0 +1,246 @@
+{
+  "url": "https://plusvibeapi.ru/api/catalog",
+  "date": "2026-12-29",
+  "rows": {
+    "deepseek-v4.1-flash-1214": {
+      "apiModel": "deepseek-v4.1-flash-1214",
+      "channel": "deepseek-v4.1-flash-1214:garnet",
+      "input": 3,
+      "output": 12,
+      "read": 0.3,
+      "write": 3,
+      "context": 600000,
+      "limit": 393216
+    },
+    "deepseek-v4-pro-0813": {
+      "apiModel": "deepseek/deepseek-v4-pro-0813",
+      "channel": "deepseek/deepseek-v4-pro-0813:purple",
+      "input": 17.63,
+      "output": 52.87,
+      "read": 0.59,
+      "write": 17.63,
+      "context": 1048576,
+      "limit": 393216
+    },
+    "deepseek-v4.1-flash-1017": {
+      "apiModel": "deepseek-v4.1-flash-1017",
+      "channel": "deepseek-v4.1-flash-1017:garnet",
+      "input": 2,
+      "output": 8,
+      "read": 0.33,
+      "write": 2,
+      "context": 600000,
+      "limit": 393216
+    },
+    "claude-opus-5.6": {
+      "apiModel": "claude-opus-5.6",
+      "channel": "claude-opus-5.6:indigo",
+      "input": 112,
+      "output": 558,
+      "read": 5.6,
+      "write": 140,
+      "context": 1000000,
+      "limit": 128000
+    },
+    "claude-sonnet-5.6": {
+      "apiModel": "claude-sonnet-5.6",
+      "channel": "claude-sonnet-5.6:indigo",
+      "input": 56,
+      "output": 279,
+      "read": 2.8,
+      "write": 70,
+      "context": 1000000,
+      "limit": 128000
+    },
+    "claude-haiku-5.5": {
+      "apiModel": "claude-haiku-5.5",
+      "channel": "claude-haiku-5.5:sub5max",
+      "input": 3,
+      "output": 13,
+      "read": 0.3,
+      "write": 3.75,
+      "context": 1000000,
+      "limit": 128000
+    },
+    "claude-opus-5.5": {
+      "apiModel": "claude-opus-5.5",
+      "channel": "claude-opus-5.5:sub5max",
+      "input": 108,
+      "output": 540,
+      "read": 5.4,
+      "write": 135,
+      "context": 900000,
+      "limit": 128000
+    },
+    "claude-sonnet-5.5": {
+      "apiModel": "claude-sonnet-5.5",
+      "channel": "claude-sonnet-5.5:sub5max",
+      "input": 54,
+      "output": 270,
+      "read": 2.7,
+      "write": 67.5,
+      "context": 1000000,
+      "limit": 128000
+    },
+    "gemini-4-neon": {
+      "apiModel": "google/gemini-4-neon",
+      "channel": "google/gemini-4-neon:network3",
+      "input": 99,
+      "output": 495,
+      "read": 4.95,
+      "write": 99,
+      "context": 1000000,
+      "limit": 65536
+    },
+    "gemini-4-hydrogen": {
+      "apiModel": "google/gemini-4-hydrogen",
+      "channel": "google/gemini-4-hydrogen:ag",
+      "input": 33,
+      "output": 165,
+      "read": 3.3,
+      "write": 33,
+      "context": 1048576,
+      "limit": 262144
+    },
+    "gemini-3.8-flash": {
+      "apiModel": "google/gemini-3.8-flash",
+      "channel": "google/gemini-3.8-flash:gemini-pool",
+      "input": 15,
+      "output": 73,
+      "read": 0.75,
+      "write": 0,
+      "context": 1000000,
+      "limit": 65000
+    },
+    "gpt-6.3-astra": {
+      "apiModel": "gpt-6.3-astra",
+      "channel": "gpt-6.3-astra:slate",
+      "input": 37,
+      "output": 184,
+      "read": 1.85,
+      "write": 46.25,
+      "context": 1050000,
+      "limit": 128000
+    },
+    "gpt-6.2-astra": {
+      "apiModel": "gpt-6.2-astra",
+      "channel": "gpt-6.2-astra:slate",
+      "input": 46.93,
+      "output": 234.67,
+      "read": 2.35,
+      "write": 58.67,
+      "context": 1050000,
+      "limit": 128000
+    },
+    "gpt-6.2-sol": {
+      "apiModel": "gpt-6.2-sol",
+      "channel": "gpt-6.2-sol:slate",
+      "input": 4,
+      "output": 17,
+      "read": 0.4,
+      "write": 5,
+      "context": 1050000,
+      "limit": 128000
+    },
+    "gpt-6-luna": {
+      "apiModel": "gpt-6-luna",
+      "channel": "gpt-6-luna:purple",
+      "input": 0.59,
+      "output": 2.93,
+      "read": 0.06,
+      "write": 0.73,
+      "context": 1050000,
+      "limit": 128000
+    },
+    "qwen4-max": {
+      "apiModel": "qwen4-max",
+      "channel": "qwen4-max:garnet",
+      "input": 9,
+      "output": 25,
+      "read": 1.48,
+      "write": 6.3,
+      "context": 1000000,
+      "limit": 262144
+    },
+    "qwen3.8-flash": {
+      "apiModel": "qwen3.8-flash",
+      "channel": "qwen3.8-flash:garnet",
+      "input": 3,
+      "output": 10,
+      "read": 0.35,
+      "write": 3,
+      "context": 1000000,
+      "limit": 131072
+    },
+    "kimi-k3.2-flash": {
+      "apiModel": "moonshotai/kimi-k3.2-flash",
+      "channel": "moonshotai/kimi-k3.2-flash:network3",
+      "input": 7,
+      "output": 27,
+      "read": 0.14,
+      "write": 7,
+      "context": 950000,
+      "limit": 32000
+    },
+    "kimi-k3.1-pro": {
+      "apiModel": "kimi-k3.1-pro",
+      "channel": "kimi-k3.1-pro:garnet",
+      "input": 9,
+      "output": 42,
+      "read": 1.81,
+      "write": 6.3,
+      "context": 1000000,
+      "limit": 32000
+    },
+    "kimi-k3": {
+      "apiModel": "moonshotai/kimi-k3",
+      "channel": "moonshotai/kimi-k3:yellow",
+      "input": 47,
+      "output": 235,
+      "read": 5,
+      "write": 5.81,
+      "context": null,
+      "limit": null
+    },
+    "glm-5.4": {
+      "apiModel": "z-ai/glm-5.4",
+      "channel": "z-ai/glm-5.4:garnet",
+      "input": 9,
+      "output": 25,
+      "read": 1.89,
+      "write": 6.3,
+      "context": 1048000,
+      "limit": 128000
+    },
+    "glm-5.3-flash": {
+      "apiModel": "z-ai/glm-5.3-flash",
+      "channel": "z-ai/glm-5.3-flash:mm",
+      "input": 1.8,
+      "output": 6,
+      "read": 0.18,
+      "write": 1.8,
+      "context": 1000000,
+      "limit": 131072
+    },
+    "grok-4.7": {
+      "apiModel": "grok-4.7",
+      "channel": "grok-4.7:sub5",
+      "input": 9,
+      "output": 22.63,
+      "read": 2.25,
+      "write": 9,
+      "context": 480000,
+      "limit": 32768
+    },
+    "minimax-m4": {
+      "apiModel": "minimax-m4",
+      "channel": "minimax-m4:network3",
+      "input": 25,
+      "output": 94,
+      "read": 1.56,
+      "write": 25,
+      "context": 1000000,
+      "limit": 262144
+    }
+  }
+}

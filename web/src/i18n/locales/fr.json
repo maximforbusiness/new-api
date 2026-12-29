@@ -1,5 +1,18 @@
 {
   "translation": {
+    "Single request": "Requête unique",
+    "Batch of texts": "Lot de textes",
+    "Agent with cache": "Agent avec cache",
+    "Workload presets": "Profils de charge",
+    "Guides": "Guides",
+    "Calculator": "Calculatrice",
+    "Source code": "Code source",
+    "Breadcrumbs": "Fil d’Ariane",
+    "Model catalog": "Catalogue de modèles",
+    "Compare costs": "Comparer les coûts",
+    "First request": "Première requête",
+    "Media": "Médias",
+    "Local JSON file": "Fichier JSON local",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

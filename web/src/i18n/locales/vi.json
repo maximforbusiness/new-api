@@ -1,5 +1,18 @@
 {
   "translation": {
+    "Single request": "Một yêu cầu",
+    "Batch of texts": "Lô văn bản",
+    "Agent with cache": "Tác nhân có bộ nhớ đệm",
+    "Workload presets": "Mẫu tải",
+    "Guides": "Hướng dẫn",
+    "Calculator": "Máy tính",
+    "Source code": "Mã nguồn",
+    "Breadcrumbs": "Đường dẫn",
+    "Model catalog": "Danh mục mô hình",
+    "Compare costs": "So sánh chi phí",
+    "First request": "Yêu cầu đầu tiên",
+    "Media": "Đa phương tiện",
+    "Local JSON file": "Tệp JSON cục bộ",
     "360": "360",
     "1000": "1000",
     "10000": "10000",

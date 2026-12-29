@@ -145,6 +145,7 @@ Transitive dependencies should be audited before a final external release.
 | web      | production  | npm       | `yaml`                                                  | `2.9.0`                              | ISC                     |
 | web      | production  | npm       | `zod`                                                   | `4.4.3`                              | MIT                     |
 | web      | production  | npm       | `zustand`                                               | `5.0.14`                             | MIT                     |
+| web      | development | npm       | `@resvg/resvg-js`                                       | `2.4.1`                              | MPL-2.0                 |
 | web      | development | npm       | `@rsbuild/core`                                         | `2.1.6`                              | MIT                     |
 | web      | development | npm       | `@rsbuild/plugin-react`                                 | `2.1.0`                              | MIT                     |
 | web      | development | npm       | `@rsbuild/plugin-tailwindcss`                           | `2.0.3`                              | MIT                     |

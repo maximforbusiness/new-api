@@ -1,5 +1,18 @@
 {
   "translation": {
+    "Single request": "單次請求",
+    "Batch of texts": "批次文字",
+    "Agent with cache": "使用快取的代理",
+    "Workload presets": "負載預設",
+    "Guides": "指南",
+    "Calculator": "計算機",
+    "Source code": "原始碼",
+    "Breadcrumbs": "麵包屑導覽",
+    "Model catalog": "模型目錄",
+    "Compare costs": "比較費用",
+    "First request": "首次請求",
+    "Media": "媒體",
+    "Local JSON file": "本機 JSON 檔案",
     "360": "360",
     "1000": "1000",
     "10000": "10000",
