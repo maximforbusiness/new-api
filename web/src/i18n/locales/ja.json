@@ -1,7 +1,7 @@
 {
   "translation": {
     "Never include personal data in model requests, whether yours or anyone else’s.": "自分や他人の個人情報をモデルへのリクエストに含めることは禁止されています。",
-    "Check the entire request, including history and automatic context. You are responsible for its contents and send it at your own risk. API Hub does not look for personal data or anonymize requests. External providers may process data abroad and retain it under their own policies.": "履歴や自動追加されたコンテキストも含め、リクエスト全体を確認してください。内容と送信のリスクは利用者の責任です。API Hub は個人情報の検出や匿名化を行いません。外部プロバイダーは国外でデータを処理し、独自の規則に従って保存する場合があります。",
+    "You are responsible for its contents and send it at your own risk. API Hub does not look for personal data or anonymize requests. External providers may process data abroad and retain it under their own policies.": "内容と送信のリスクは利用者の責任です。API Hub は個人情報の検出や匿名化を行いません。外部プロバイダーは国外でデータを処理し、独自の規則に従って保存する場合があります。",
     "The playground is disabled because it saves chat history in your browser. Use the text API instead.": "ブラウザーに会話履歴が保存されるため、プレイグラウンドは無効です。テキスト API をご利用ください。",
     "Single request": "単一リクエスト",
     "Batch of texts": "テキストの一括処理",

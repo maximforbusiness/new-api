@@ -17,11 +17,16 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { render, screen } from '@testing-library/react'
+import { createInstance } from 'i18next'
+import { I18nextProvider } from 'react-i18next'
 import { expect, it } from 'vitest'
 
+import ru from '@/i18n/locales/ru.json'
+
 import { models } from '../catalog'
-import { FamilyComparison, ModelArticle } from '../directory'
+import { FamilyComparison, ModelArticle, RequestNotice } from '../directory'
 import { About } from '../layout'
+import { HubRequestNotice } from '../request-notice'
 
 it('keeps cabinet actions off unapproved versions even on a connected site', () => {
   const item = models.find((m) => m.id === 'glm-5.4')
@@ -75,12 +80,26 @@ it('warns about user responsibility before signup and the example request', () =
     />
   )
   const note = screen.getByRole('note')
-  expect(note).toHaveTextContent(/запрещены любые персональные данные/)
-  expect(note).toHaveTextContent(/на свой риск/)
-  expect(note).toHaveTextContent(/не обезличивает/)
-  expect(note).toHaveTextContent(/за рубежом/)
   expect(note).toAppearBefore(screen.getByRole('link', { name: /Sign up/ }))
   expect(note).toAppearBefore(screen.getByRole('figure'))
+})
+
+it('shows the same short Russian notice in the cabinet and the directory', async () => {
+  const ban =
+    'В заданиях для моделей запрещены любые персональные данные — свои и чужие.'
+  const risk =
+    'Вы отвечаете за содержание и отправляете запрос на свой риск. API Hub не ищет персональные данные и не обезличивает запросы. Внешние поставщики могут обрабатывать данные за рубежом и хранить их по своим правилам.'
+  const i18n = createInstance()
+  await i18n.init({ lng: 'ru', resources: { ru } })
+  const { rerender } = render(
+    <I18nextProvider i18n={i18n}>
+      <HubRequestNotice />
+    </I18nextProvider>
+  )
+  expect(screen.getByText(ban)).toBeVisible()
+  expect(screen.getByText(risk)).toBeVisible()
+  rerender(<RequestNotice />)
+  expect(screen.getByRole('note')).toHaveTextContent(`${ban} ${risk}`)
 })
 
 it('distinguishes a preview requirement from verified handling and external retention', () => {

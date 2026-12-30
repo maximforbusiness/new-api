@@ -280,7 +280,6 @@ export function About({ site }: { site: Publication }) {
       <p>
         <strong>{rules.ban}</strong> {rules.risk}
       </p>
-      <p>{rules.check}</p>
       <p>{rules.example}</p>
       <p>
         {site.gateway?.contentHandlingVerified === true
@@ -288,7 +287,7 @@ export function About({ site }: { site: Publication }) {
           : rules.local}
       </p>
       <p>
-        {rules.recipients} {rules.external}{' '}
+        {rules.external}{' '}
         <a href='https://plusvibeapi.ru/legal/privacy'>
           {text.privacy} · PlusVibeAPI ↗
         </a>

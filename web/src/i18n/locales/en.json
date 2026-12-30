@@ -1,7 +1,7 @@
 {
   "translation": {
     "Never include personal data in model requests, whether yours or anyone else’s.": "Never include personal data in model requests, whether yours or anyone else’s.",
-    "Check the entire request, including history and automatic context. You are responsible for its contents and send it at your own risk. API Hub does not look for personal data or anonymize requests. External providers may process data abroad and retain it under their own policies.": "Check the entire request, including history and automatic context. You are responsible for its contents and send it at your own risk. API Hub does not look for personal data or anonymize requests. External providers may process data abroad and retain it under their own policies.",
+    "You are responsible for its contents and send it at your own risk. API Hub does not look for personal data or anonymize requests. External providers may process data abroad and retain it under their own policies.": "You are responsible for its contents and send it at your own risk. API Hub does not look for personal data or anonymize requests. External providers may process data abroad and retain it under their own policies.",
     "The playground is disabled because it saves chat history in your browser. Use the text API instead.": "The playground is disabled because it saves chat history in your browser. Use the text API instead.",
     "Single request": "Single request",
     "Batch of texts": "Batch of texts",

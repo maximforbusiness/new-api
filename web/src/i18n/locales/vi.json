@@ -1,7 +1,7 @@
 {
   "translation": {
     "Never include personal data in model requests, whether yours or anyone else’s.": "Không được đưa dữ liệu cá nhân của bạn hay của bất kỳ ai vào yêu cầu gửi đến mô hình.",
-    "Check the entire request, including history and automatic context. You are responsible for its contents and send it at your own risk. API Hub does not look for personal data or anonymize requests. External providers may process data abroad and retain it under their own policies.": "Kiểm tra toàn bộ yêu cầu, bao gồm lịch sử và ngữ cảnh được thêm tự động. Bạn chịu trách nhiệm về nội dung và tự chịu rủi ro khi gửi. API Hub không tìm kiếm dữ liệu cá nhân và không ẩn danh yêu cầu. Nhà cung cấp bên ngoài có thể xử lý dữ liệu ở nước ngoài và lưu trữ theo chính sách riêng.",
+    "You are responsible for its contents and send it at your own risk. API Hub does not look for personal data or anonymize requests. External providers may process data abroad and retain it under their own policies.": "Bạn chịu trách nhiệm về nội dung và tự chịu rủi ro khi gửi. API Hub không tìm kiếm dữ liệu cá nhân và không ẩn danh yêu cầu. Nhà cung cấp bên ngoài có thể xử lý dữ liệu ở nước ngoài và lưu trữ theo chính sách riêng.",
     "The playground is disabled because it saves chat history in your browser. Use the text API instead.": "Khu vực thử nghiệm bị tắt vì lưu lịch sử trò chuyện trong trình duyệt. Hãy dùng API văn bản.",
     "Single request": "Một yêu cầu",
     "Batch of texts": "Lô văn bản",

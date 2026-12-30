@@ -173,7 +173,7 @@ export function RequestNotice() {
   const rules = text.requestRules
   return (
     <p className='check' role='note'>
-      <strong>{rules.ban}</strong> {rules.risk} {rules.recipients}{' '}
+      <strong>{rules.ban}</strong> {rules.risk}{' '}
       <a href='/about/#requests'>{rules.title} →</a>
     </p>
   )

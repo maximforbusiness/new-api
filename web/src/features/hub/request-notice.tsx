@@ -32,7 +32,7 @@ export function HubRequestNotice(props: { playground?: boolean }) {
       <AlertDescription>
         <p>
           {t(
-            'Check the entire request, including history and automatic context. You are responsible for its contents and send it at your own risk. API Hub does not look for personal data or anonymize requests. External providers may process data abroad and retain it under their own policies.'
+            'You are responsible for its contents and send it at your own risk. API Hub does not look for personal data or anonymize requests. External providers may process data abroad and retain it under their own policies.'
           )}
         </p>
         {props.playground && (
