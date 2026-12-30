@@ -35,9 +35,14 @@ func (r *Relay) Mount(engine *gin.Engine) {
 		book := r.current.Load()
 		entries := []gin.H{}
 		if r.active(book) {
+			risks, err := model.HubRouteRisks(model.DB)
+			if err != nil {
+				reject(c, 503, "route unavailable")
+				return
+			}
 			for _, name := range slices.Sorted(maps.Keys(book.Quotes)) {
 				q := book.Quotes[name]
-				if !book.allowed(c, name) {
+				if !book.allowed(c, name) || risks[q.Route].Disputes != 0 {
 					continue
 				}
 				entries = append(entries, gin.H{"object": "model", "id": name, "owned_by": "api-hub", "tariff": q.Policy.Version, "kopecks_per_million": q.Policy.Retail, "max_output": q.Policy.MaxOutput, "read_only": r.monitor})
@@ -106,7 +111,7 @@ func (r *Relay) receipt(c *gin.Context) {
 		return
 	}
 	held := 0
-	if h.State == "held" {
+	if h.State == "held" || h.State == "disputed" {
 		held = h.Reserved
 	}
 	c.JSON(200, gin.H{"id": h.ID, "state": h.State, "model": q.Policy.Name, "tariff": q.Policy.Version, "usage": u, "held_rub": decimal.New(int64(held), -8).StringFixed(8), "charged_rub": decimal.New(int64(h.Charge), -8).StringFixed(8)})
@@ -228,10 +233,14 @@ func (r *Relay) handle(c *gin.Context) {
 		return
 	}
 	hold := model.HubCharge{ID: id, UserID: q.Policy.UserID, TokenID: q.Policy.TokenID, Reserved: reserved, Quote: string(snapshot)}
-	err = model.ReserveHubCharge(hold, q.Policy.Daily*units, q.Policy.GlobalDaily*units)
+	err = model.ReserveHubCharge(hold, q.Policy.Daily*units, q.Policy.GlobalDaily*units, q.Policy.RoutePending*units, book.budgets[q.Policy.TokenID])
 	if err != nil {
 		switch {
-		case errors.Is(err, model.ErrHubExposure):
+		case errors.Is(err, model.ErrHubRouteBusy):
+			r.guard.throttle(c, 1)
+		case errors.Is(err, model.ErrHubKeyLimit):
+			reject(c, 402, "key budget exceeded or session inactive")
+		case errors.Is(err, model.ErrHubExposure), errors.Is(err, model.ErrHubRouteRisk):
 			r.guard.budgetStops.Add(1)
 			reject(c, 503, "route unavailable")
 		case errors.Is(err, model.ErrHubBudget):
@@ -246,7 +255,8 @@ func (r *Relay) handle(c *gin.Context) {
 	}
 	c.Header("X-Hub-Tariff", q.Policy.Version)
 	c.Header("X-Hub-Operation", id)
-	if !r.active(book) || c.Request.Context().Err() != nil {
+	current := r.current.Load()
+	if !r.active(current) || current.Quotes[request.Model] != offer || c.Request.Context().Err() != nil {
 		release(c, id, 503)
 		return
 	}
@@ -268,7 +278,16 @@ func (r *Relay) handle(c *gin.Context) {
 			for _, field := range []string{"error.type", "error.code"} {
 				switch ojson.GetBytes(raw, field).Str {
 				case "price_bound_no_lane", "price_ceiling_no_lane":
-					r.current.CompareAndSwap(book, nil)
+					// Only remove the rejected quote; other models and in-flight
+					// admissions on unchanged quotes remain valid.
+					for current := r.current.Load(); current != nil && current.Quotes[request.Model] == offer; current = r.current.Load() {
+						next := *current
+						next.Quotes = maps.Clone(current.Quotes)
+						delete(next.Quotes, request.Model)
+						if r.current.CompareAndSwap(current, &next) {
+							break
+						}
+					}
 					release(c, id, 422)
 					return
 				}
@@ -276,18 +295,33 @@ func (r *Relay) handle(c *gin.Context) {
 		}
 	}
 	rid := providerID(res.Header.Get("X-Plusvibe-Request-Id"))
-	if rid == "" || model.BindHubPurchase(id, rid) != nil {
+	if rid == "" {
+		if res.StatusCode == 200 && !lane.matchesHeaders(res.Header) {
+			r.dispute(id)
+		}
+		reject(c, 502, "purchase reference unavailable; check settlement")
+		return
+	}
+	if model.BindHubPurchase(id, rid) != nil {
+		r.dispute(id)
 		reject(c, 502, "purchase reference unavailable; check settlement")
 		return
 	}
 	u, final, err := readResult(res, c.Writer, stream, responses, limit, r.key, lane)
 	if err != nil {
+		if errors.Is(err, errRouteMismatch) {
+			r.dispute(id)
+		}
 		reject(c, 502, "incomplete result; check settlement")
 		return
 	}
 	encoded, err := common.Marshal(u)
-	if err != nil || model.StageHubUsage(id, rid, string(encoded)) != nil || !r.finish(context.Background(), c, id, rid, q, u, string(encoded)) {
-		r.current.CompareAndSwap(book, nil)
+	if err != nil || model.StageHubUsage(id, rid, string(encoded)) != nil {
+		r.dispute(id)
+		reject(c, 503, "settlement pending")
+		return
+	}
+	if !r.finish(context.Background(), c, id, rid, q, u, string(encoded), false) {
 		reject(c, 503, "settlement pending")
 		return
 	}

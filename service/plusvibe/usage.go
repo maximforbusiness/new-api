@@ -12,6 +12,7 @@ import (
 	"github.com/shopspring/decimal"
 )
 
+var errRouteMismatch = errors.New("PlusVibe route mismatch")
 var invalidResult = errors.New("PlusVibe result requires reconciliation")
 
 type usage struct{ Input, Output, Read, Write int }
@@ -62,19 +63,28 @@ func measure(raw ojson.Result, responses bool, limit, contextLimit int) (usage, 
 	return usage{in - read - write, out, read, write}, nil
 }
 
+func (l lane) matchesHeaders(h http.Header) bool {
+	for _, item := range []struct{ key, expected string }{
+		{"X-PV-Dropped-Params", ""}, {"X-Plusvibe-Route", "garnet"}, {"X-Plusvibe-Model", l.pin()},
+	} {
+		values := h.Values(item.key)
+		if len(values) > 1 || len(values) == 1 && values[0] != item.expected {
+			return false
+		}
+	}
+	return true
+}
+
 const resultLimit = 16 << 20
 
 // Keep the final usage event and terminator until the ledger commits. Earlier
 // deltas are delivered immediately. Drain independently of a client disconnect.
 func readResult(res *http.Response, w http.ResponseWriter, stream, responses bool, limit int, key string, l lane) (usage, []byte, error) {
-	if res.StatusCode != 200 || res.Header.Get("X-PV-Dropped-Params") != "" {
+	if res.StatusCode != 200 {
 		return usage{}, nil, invalidResult
 	}
-	if lane := res.Header.Get("X-Plusvibe-Route"); lane != "" && lane != "garnet" {
-		return usage{}, nil, invalidResult
-	}
-	if route := res.Header.Get("X-Plusvibe-Model"); route != "" && route != l.pin() {
-		return usage{}, nil, invalidResult
+	if !l.matchesHeaders(res.Header) {
+		return usage{}, nil, errRouteMismatch
 	}
 	typ, _, _ := strings.Cut(res.Header.Get("Content-Type"), ";")
 	reader := io.LimitReader(res.Body, resultLimit)
@@ -182,7 +192,7 @@ func publicEnvelope(payload string, l lane) (string, error) {
 			continue
 		}
 		if name.Str != l.pin() && name.Str != l.API {
-			return "", invalidResult
+			return "", errRouteMismatch
 		}
 		var err error
 		payload, err = ojson.Set(payload, path, l.Name)

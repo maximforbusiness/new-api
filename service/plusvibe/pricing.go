@@ -13,12 +13,14 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
 	"github.com/QuantumNous/new-api/model"
 	"github.com/QuantumNous/new-api/setting/operation_setting"
@@ -59,28 +61,70 @@ type rates struct {
 }
 
 type customer struct {
-	UserID  int `json:"user_id"`
-	TokenID int `json:"token_id"`
+	UserID  int        `json:"user_id"`
+	TokenID int        `json:"token_id"`
+	Budget  *keyBudget `json:"budget,omitempty"`
 }
+
+type keyBudget struct {
+	Hour    *int `json:"hour_rub,omitempty"`
+	Day     *int `json:"day_rub,omitempty"`
+	Month   *int `json:"month_rub,omitempty"`
+	Session *struct {
+		RUB   int   `json:"rub"`
+		Start int64 `json:"start_unix"`
+		End   int64 `json:"end_unix"`
+	} `json:"session,omitempty"`
+}
+
+func (b keyBudget) limits() (model.HubKeyLimits, error) {
+	var limits model.HubKeyLimits
+	for _, period := range []struct {
+		rub   *int
+		value *int
+	}{
+		{b.Hour, &limits.Hour}, {b.Day, &limits.Day}, {b.Month, &limits.Month},
+	} {
+		if period.rub == nil {
+			continue
+		}
+		if *period.rub < 1 || *period.rub > 1_000_000 {
+			return limits, badPrice
+		}
+		*period.value = *period.rub * units
+	}
+	if session := b.Session; session != nil {
+		if session.RUB < 1 || session.RUB > 1_000_000 || session.Start <= 0 || session.End <= session.Start || session.End > 253402300799 {
+			return limits, badPrice
+		}
+		limits.Session, limits.Start, limits.End = session.RUB*units, session.Start, session.End
+	}
+	if limits == (model.HubKeyLimits{}) {
+		return limits, badPrice
+	}
+	return limits, nil
+}
+
 type offer struct {
 	Name   string `json:"model"`
 	Retail rates  `json:"kopecks_per_million"`
 }
 
 type policy struct {
-	Version     string     `json:"version"`
-	Retail      rates      `json:"kopecks_per_million"`
-	Margin      int        `json:"min_margin_bps"`
-	Overhead    *int       `json:"purchase_overhead_bps"`
-	Daily       int        `json:"daily_rub"`
-	GlobalDaily int        `json:"global_daily_rub,omitempty"`
-	PerCall     int        `json:"per_call_rub"`
-	MaxOutput   uint       `json:"max_output"`
-	UserID      int        `json:"user_id"`
-	TokenID     int        `json:"token_id"`
-	Customers   []customer `json:"customers,omitempty"`
-	Offers      []offer    `json:"offers,omitempty"`
-	Name        string     `json:"model,omitempty"`
+	Version      string     `json:"version"`
+	Retail       rates      `json:"kopecks_per_million"`
+	Margin       int        `json:"min_margin_bps"`
+	Overhead     *int       `json:"purchase_overhead_bps"`
+	Daily        int        `json:"daily_rub"`
+	GlobalDaily  int        `json:"global_daily_rub,omitempty"`
+	RoutePending int        `json:"route_pending_rub,omitempty"`
+	PerCall      int        `json:"per_call_rub"`
+	MaxOutput    uint       `json:"max_output"`
+	UserID       int        `json:"user_id"`
+	TokenID      int        `json:"token_id"`
+	Customers    []customer `json:"customers,omitempty"`
+	Offers       []offer    `json:"offers,omitempty"`
+	Name         string     `json:"model,omitempty"`
 }
 
 type quote struct {
@@ -96,6 +140,7 @@ type priceBook struct {
 	Policies map[string]policy
 	Quotes   map[string]*quote
 	Buyers   map[int]int
+	budgets  map[int]model.HubKeyLimits
 }
 
 // A different identity for each operator pause; a pending resume must not
@@ -128,6 +173,45 @@ func (p policy) valid() bool {
 		max(p.Retail.Input, p.Retail.Output, p.Retail.Read, p.Retail.Write) <= common.MaxQuota
 }
 
+// A misspelled, null or duplicated optional limit must not silently remove
+// spending protection. Only inspect the local policy, never customer input.
+func policyFields(obj ojson.Result, allowed ...string) bool {
+	if !obj.IsObject() {
+		return false
+	}
+	seen := make(map[string]bool)
+	for key, value := range obj.All() {
+		if seen[key.Str] || value.Type == ojson.Null || !slices.Contains(allowed, key.Str) {
+			return false
+		}
+		seen[key.Str] = true
+	}
+	return true
+}
+
+func validBudgetFields(raw []byte) bool {
+	root := ojson.ParseBytes(raw)
+	if !policyFields(root, "version", "kopecks_per_million", "min_margin_bps", "purchase_overhead_bps", "daily_rub", "global_daily_rub", "route_pending_rub", "per_call_rub", "max_output", "user_id", "token_id", "customers", "offers", "model") {
+		return false
+	}
+	for buyer := range root.Get("customers").Values() {
+		if !policyFields(buyer, "user_id", "token_id", "budget") {
+			return false
+		}
+		budget := buyer.Get("budget")
+		if !budget.Exists() {
+			continue
+		}
+		if !policyFields(budget, "hour_rub", "day_rub", "month_rub", "session") {
+			return false
+		}
+		if session := budget.Get("session"); session.Exists() && !policyFields(session, "rub", "start_unix", "end_unix") {
+			return false
+		}
+	}
+	return true
+}
+
 // A single daily cap is shared across this user's keys and models. The
 // accepted snapshot contains only the caller, never the other customers.
 func loadPolicy(path string) (*priceBook, error) {
@@ -137,12 +221,12 @@ func loadPolicy(path string) (*priceBook, error) {
 		return nil, badPrice
 	}
 	raw, err := os.ReadFile(path)
-	if err != nil || len(raw) > 1<<20 || common.Unmarshal(raw, &p) != nil {
+	if err != nil || len(raw) > 1<<20 || common.Unmarshal(raw, &p) != nil || !validBudgetFields(raw) {
 		return nil, badPrice
 	}
 	customers, offers := p.Customers, p.Offers
 	if len(customers) == 0 {
-		customers = []customer{{p.UserID, p.TokenID}}
+		customers = []customer{{UserID: p.UserID, TokenID: p.TokenID}}
 	} else if p.UserID != 0 || p.TokenID != 0 {
 		return nil, badPrice
 	}
@@ -154,10 +238,20 @@ func loadPolicy(path string) (*priceBook, error) {
 	if p.Name != "" || len(p.Version) > 48 || p.GlobalDaily < 0 || p.GlobalDaily > 1_000_000 || p.GlobalDaily != 0 && p.GlobalDaily < p.PerCall {
 		return nil, badPrice
 	}
-	b := &priceBook{Policies: make(map[string]policy), Quotes: make(map[string]*quote), Buyers: make(map[int]int)}
+	if p.RoutePending < 0 || p.RoutePending > 1_000_000 || p.RoutePending != 0 && p.RoutePending < p.PerCall {
+		return nil, badPrice
+	}
+	b := &priceBook{budgets: make(map[int]model.HubKeyLimits), Policies: make(map[string]policy), Quotes: make(map[string]*quote), Buyers: make(map[int]int)}
 	for _, buyer := range customers {
 		if buyer.UserID <= 0 || buyer.TokenID <= 0 || b.Buyers[buyer.TokenID] != 0 {
 			return nil, badPrice
+		}
+		if buyer.Budget != nil {
+			limits, err := buyer.Budget.limits()
+			if err != nil {
+				return nil, err
+			}
+			b.budgets[buyer.TokenID] = limits
 		}
 		b.Buyers[buyer.TokenID] = buyer.UserID
 	}
@@ -175,7 +269,9 @@ func loadPolicy(path string) (*priceBook, error) {
 
 		// Tie a client price lock to the actual terms even if the operator
 		// accidentally reuses a human-readable version label.
-		terms, err := common.Marshal(p)
+		termsPolicy := p
+		termsPolicy.RoutePending = 0 // internal risk settings are not customer prices
+		terms, err := common.Marshal(termsPolicy)
 		if err != nil {
 			return nil, badPrice
 		}
@@ -228,8 +324,8 @@ func Start(ctx context.Context, path string) (*Relay, error) {
 	if !r.monitor && os.Getenv("HUB_PLUSVIBE_CONTROL_DIR") == "" {
 		return nil, errors.New("live mode requires local control")
 	}
-	if !r.monitor && initial.Policies[Model].GlobalDaily == 0 {
-		return nil, errors.New("live mode requires global_daily_rub and a piloted route")
+	if !r.monitor && (initial.Policies[Model].GlobalDaily == 0 || initial.Policies[Model].RoutePending == 0) {
+		return nil, errors.New("live mode requires global_daily_rub, route_pending_rub and a piloted route")
 	}
 	if err := model.DB.AutoMigrate(&model.HubCharge{}); err != nil {
 		return nil, err
@@ -318,7 +414,7 @@ func (r *Relay) refresh(parent context.Context) (err error) {
 	for name, p := range book.Policies {
 		// Only 1214 has been piloted. Additional routes are preview-only
 		// until individually verified and explicitly admitted in code.
-		if !r.monitor && (name != Model || p.GlobalDaily == 0) {
+		if !r.monitor && (name != Model || p.GlobalDaily == 0 || p.RoutePending == 0) {
 			continue
 		}
 		buy, err := p.purchase(body)

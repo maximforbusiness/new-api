@@ -45,7 +45,7 @@ func fixtureKey(label string) string {
 }
 
 func samplePolicy() policy {
-	return policy{Version: "trial-a", Retail: rates{500, 2000, 50, 500}, Margin: 3500, Overhead: common.GetPointer(500), Daily: 10, GlobalDaily: 20, PerCall: 4, MaxOutput: 128, UserID: 1, TokenID: 1, Name: Model}
+	return policy{Version: "trial-a", Retail: rates{500, 2000, 50, 500}, Margin: 3500, Overhead: common.GetPointer(500), Daily: 10, GlobalDaily: 20, RoutePending: 12, PerCall: 4, MaxOutput: 128, UserID: 1, TokenID: 1, Name: Model}
 }
 
 func TestAccountPricing(t *testing.T) {
@@ -62,6 +62,31 @@ func TestAccountPricing(t *testing.T) {
 		_, err := measure(ojson.Parse(raw), false, 128, contextLimit)
 		assert.Error(t, err, raw)
 	}
+}
+
+func TestCustomerBudgets(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "policy")
+	config := samplePolicy()
+	config.Name, config.UserID, config.TokenID = "", 0, 0
+	config.Customers = []customer{{UserID: 1, TokenID: 2}}
+	base, err := common.Marshal(config)
+	require.NoError(t, err)
+	for _, budget := range []string{
+		`null`, `{}`, `{"hour_rub":0}`, `{"month_rub":1000001}`,
+		`{"day_rub":1,"hour_rub":null}`, `{"day_rub":1,"hour_rbu":1}`,
+		`{"hour_rub":2,"hour_rub":10}`, `{"session":{"rub":1,"start_unix":100,"end_unix":100}}`,
+	} {
+		data := strings.Replace(string(base), `"token_id":2`, `"token_id":2,"budget":`+budget, 1)
+		require.NoError(t, os.WriteFile(path, []byte(data), 0600))
+		_, err := loadPolicy(path)
+		assert.Error(t, err, budget)
+	}
+	const valid = `{"hour_rub":2,"day_rub":4,"month_rub":8,"session":{"rub":5,"start_unix":100,"end_unix":200}}`
+	data := strings.Replace(string(base), `"token_id":2`, `"token_id":2,"budget":`+valid, 1)
+	require.NoError(t, os.WriteFile(path, []byte(data), 0600))
+	book, err := loadPolicy(path)
+	require.NoError(t, err)
+	assert.Equal(t, model.HubKeyLimits{Hour: 2 * units, Day: 4 * units, Month: 8 * units, Session: 5 * units, Start: 100, End: 200}, book.budgets[2])
 }
 
 func TestPrivateRelay(t *testing.T) {
@@ -93,7 +118,7 @@ func TestPrivateRelay(t *testing.T) {
 	require.NoError(t, db.Create(&model.Token{UserId: 1, ExpiredTime: expires, Key: fixtureKey("privateclient"), RemainQuota: 20 * units, ModelLimitsEnabled: true, ModelLimits: Model}).Error)
 	var calls int
 	var rid string
-	var historyMismatch bool
+	var historyMismatch, historyDown bool
 	code, reply, price := 200, chatBody, pricing
 	r := &Relay{path: filepath.Join(t.TempDir(), "policy"), key: "synthetic-supplier-key"}
 	config := samplePolicy()
@@ -113,6 +138,9 @@ func TestPrivateRelay(t *testing.T) {
 		if req.URL.Path == "/v1/generations" {
 			assert.Equal(t, "GET", req.Method)
 			require.Equal(t, "request_id="+rid, req.URL.RawQuery)
+			if historyDown {
+				return nil, errors.New("unavailable history")
+			}
 			cost := "0.00006"
 			if strings.Contains(reply, "cached_tokens") {
 				cost = "0.0000492"
@@ -153,7 +181,10 @@ func TestPrivateRelay(t *testing.T) {
 		if code == 0 {
 			return nil, errors.New("fixture-timeout")
 		}
-		r.current.Store(nil) // a price withdrawal after acceptance must not change settlement
+		// A price withdrawal after acceptance must not change settlement.
+		if code == 200 && !historyDown && !historyMismatch {
+			r.current.Store(nil)
+		}
 		return &http.Response{Header: h, StatusCode: code, Body: io.NopCloser(strings.NewReader(reply))}, nil
 	})}
 	engine := gin.New()
@@ -254,6 +285,8 @@ func TestPrivateRelay(t *testing.T) {
 	code, reply = 422, `{"error":{"message":"fixture-failure","type":"price_bound_no_lane"}}`
 	w := send(chat, uuid.NewString())
 	assert.Equal(t, 422, w.Code)
+	require.NotNil(t, r.current.Load())
+	assert.NotContains(t, r.current.Load().Quotes, Model)
 	assert.NotContains(t, w.Body.String(), reply)
 	require.NoError(t, r.refresh(t.Context()))
 	code = 0
@@ -266,8 +299,10 @@ func TestPrivateRelay(t *testing.T) {
 	assert.NotContains(t, w.Body.String(), "[DONE]")
 	require.NoError(t, r.refresh(t.Context()))
 	code, reply = 200, chatBody
-	historyMismatch = true
+	historyDown = true
 	assert.Equal(t, 503, send(chat, uuid.NewString()).Code)
+	assert.True(t, r.active(r.current.Load()))
+	historyDown = false
 	require.NoError(t, r.refresh(t.Context()))
 	assert.Equal(t, 402, send(chat, uuid.NewString()).Code)
 	assert.Equal(t, 8, calls)
@@ -292,15 +327,25 @@ func TestPrivateRelay(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, staged, 1)
 	disputed := staged[0]
+	historyMismatch = true
 	assert.False(t, r.reconcile(t.Context(), disputed))
+	staged, err = model.PendingHubCharges("", time.Now().Unix(), true)
+	require.NoError(t, err)
+	assert.Empty(t, staged) // the worker must not pick up a dispute
+	disputed, err = model.HubReceipt(1, 1, disputed.ID)
+	require.NoError(t, err)
+	require.Equal(t, "disputed", disputed.State)
 	historyMismatch = false
 	require.NoError(t, db.Create(&model.User{Username: "another", AffCode: "another", Quota: 20 * units, Group: "default"}).Error)
 	second := model.Token{UserId: 2, ExpiredTime: expires, Key: fixtureKey("otherbuyer"), RemainQuota: 20 * units, ModelLimitsEnabled: true, ModelLimits: Model}
 	require.NoError(t, db.Create(&second).Error)
 	sibling := model.Token{UserId: 1, ExpiredTime: expires, Key: fixtureKey("sibling"), RemainQuota: 20 * units, ModelLimitsEnabled: true, ModelLimits: Model}
 	require.NoError(t, db.Create(&sibling).Error)
-	config.Customers = []customer{{1, 1}, {2, second.Id}, {1, sibling.Id}}
+	config.Customers = []customer{{UserID: 1, TokenID: 1}, {UserID: 2, TokenID: second.Id}, {UserID: 1, TokenID: sibling.Id}}
 	config.UserID, config.TokenID = 0, 0
+	// Give both budgets enough headroom for another request so only
+	// quarantine can block the second buyer, even after a price reload.
+	config.RoutePending = 16
 	config.Retail.Input = 510
 	rawPolicy, err = common.Marshal(config)
 	require.NoError(t, err)
@@ -318,8 +363,39 @@ func TestPrivateRelay(t *testing.T) {
 	}
 	assert.Equal(t, 404, receipt(second.Key).Code)
 	assert.Equal(t, 404, receipt(sibling.Key).Code)
-	assert.Contains(t, receipt(client).Body.String(), `"state":"held"`)
-	require.True(t, r.reconcile(t.Context(), disputed))
+	gotDispute := receipt(client).Body.String()
+	assert.Contains(t, gotDispute, `"state":"disputed"`)
+	assert.Contains(t, gotDispute, `"held_rub":"3.00256000"`)
+	client = second.Key
+	assert.Equal(t, 503, send(chat, uuid.NewString()).Code)
+	assert.Equal(t, 8, calls)
+	statusBefore := httptest.NewRecorder()
+	r.control(statusBefore, httptest.NewRequest("GET", "/status", nil))
+	assert.Equal(t, int64(1), ojson.Get(statusBefore.Body.String(), "route_risk").Get("deepseek-v4\\.1-flash-1214:garnet.disputes").Int())
+	// A fresh relay must still see the quarantine after reloading prices.
+	previous := engine
+	restarted := &Relay{path: r.path, client: r.client, key: r.key}
+	require.NoError(t, restarted.refresh(t.Context()))
+	fresh := gin.New()
+	restarted.Mount(fresh)
+	engine = fresh
+	assert.Equal(t, 503, send(responses, uuid.NewString()).Code)
+	assert.Equal(t, 8, calls)
+	// Quarantine also removes the offer from the client catalog.
+	catalog := httptest.NewRequest("GET", "/v1/models", nil)
+	catalog.Header.Set("Authorization", "Bearer "+client)
+	catalogResult := httptest.NewRecorder()
+	engine.ServeHTTP(catalogResult, catalog)
+	require.Equal(t, 200, catalogResult.Code)
+	assert.NotContains(t, catalogResult.Body.String(), Model)
+	client = fixtureKey("privateclient")
+	engine = previous
+	require.NoError(t, db.Model(&disputed).Update("created_at", time.Now().Add(-reviewAge).Unix()).Error)
+	recheck := httptest.NewRequest("POST", "/recheck?id="+disputed.ID, nil)
+	recheck.Header.Set("X-Hub-Confirm", "/recheck:"+disputed.ID)
+	resolved := httptest.NewRecorder()
+	r.control(resolved, recheck)
+	require.Equal(t, 204, resolved.Code)
 	assert.False(t, r.reconcile(t.Context(), disputed))
 	got := receipt(client)
 	require.Equal(t, 200, got.Code)
@@ -374,6 +450,18 @@ func TestPrivateRelay(t *testing.T) {
 		engine.ServeHTTP(w, req)
 		require.Equal(t, 413, w.Code)
 	}
+	// A voluntary budget belongs to this key only and survives a reload.
+	config.Customers[1].Budget = &keyBudget{Hour: common.GetPointer(3)}
+	rawPolicy, err = common.Marshal(config)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(r.path, rawPolicy, 0600))
+	require.NoError(t, r.refresh(t.Context()))
+	w = send(responses, uuid.NewString())
+	assert.Equal(t, 402, w.Code)
+	assert.Contains(t, w.Body.String(), "key budget")
+	assert.Empty(t, w.Header().Get("X-Hub-Operation"))
+	assert.Equal(t, 9, calls)
+	config.Customers[1].Budget = nil
 	config.GlobalDaily = 4
 	rawPolicy, err = common.Marshal(config)
 	require.NoError(t, err)
@@ -387,7 +475,25 @@ func TestPrivateRelay(t *testing.T) {
 	status := httptest.NewRecorder()
 	r.control(status, httptest.NewRequest("GET", "/status", nil))
 	assert.Equal(t, int64(2), ojson.Get(status.Body.String(), "anti_abuse.oversized").Int())
-	assert.Equal(t, int64(1), ojson.Get(status.Body.String(), "anti_abuse.exposure_stops").Int())
+	assert.Equal(t, int64(2), ojson.Get(status.Body.String(), "anti_abuse.exposure_stops").Int())
+
+	// An explicit supplier model mismatch is not a temporary history outage.
+	config.GlobalDaily = 20
+	rawPolicy, err = common.Marshal(config)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(r.path, rawPolicy, 0600))
+	require.NoError(t, r.refresh(t.Context()))
+	reply = `{"model":"wrong"}`
+	w = send(chat, uuid.NewString())
+	require.Equal(t, 502, w.Code)
+	wrong, err := model.HubReceipt(2, second.Id, w.Header().Get("X-Hub-Operation"))
+	require.NoError(t, err)
+	assert.Equal(t, "disputed", wrong.State)
+	assert.Zero(t, wrong.Charge)
+	assert.Empty(t, wrong.Usage)
+	require.NoError(t, r.refresh(t.Context()))
+	assert.Equal(t, 503, send(responses, uuid.NewString()).Code)
+	assert.Equal(t, 10, calls)
 
 	// A second emergency stop while resume is waiting for pricing must win.
 	require.Equal(t, 204, control("/pause", "/pause"))
@@ -401,6 +507,14 @@ func TestPrivateRelay(t *testing.T) {
 }
 
 func TestHubIngress(t *testing.T) {
+	oldDB := model.DB
+	db, err := gorm.Open(sqlite.Open(":memory:"))
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { model.DB = oldDB; require.NoError(t, pool.Close()) })
+	model.DB = db
+	require.NoError(t, db.AutoMigrate(&model.HubCharge{}))
 	r := &Relay{}
 	engine := gin.New()
 	engine.Use(middleware.RequestId())
@@ -612,6 +726,12 @@ func TestStartRequiresPrivateCredentialsAndRUB(t *testing.T) {
 	require.NoError(t, os.WriteFile(p, noLimit, 0600))
 	_, err = Start(ctx, p)
 	require.ErrorContains(t, err, "global_daily_rub")
+	config.GlobalDaily, config.RoutePending = 20, 0
+	noLimit, err = common.Marshal(config)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(p, noLimit, 0600))
+	_, err = Start(ctx, p)
+	require.ErrorContains(t, err, "route_pending_rub")
 	require.NoError(t, os.WriteFile(p, b, 0600))
 	require.NoError(t, os.Chmod(dir, 0755))
 	_, err = Start(ctx, p)
@@ -675,7 +795,13 @@ func TestMonitorRoutes(t *testing.T) {
 	r.monitor = false
 	require.NoError(t, r.refresh(t.Context()))
 	assert.Len(t, r.current.Load().Quotes, 1)
-	config.GlobalDaily = 0
+	config.RoutePending = 0
+	raw, err = common.Marshal(config)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(r.path, raw, 0600))
+	require.Error(t, r.refresh(t.Context()))
+	assert.Nil(t, r.current.Load())
+	config.RoutePending, config.GlobalDaily = 12, 0
 	raw, err = common.Marshal(config)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(r.path, raw, 0600))

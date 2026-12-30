@@ -1788,17 +1788,17 @@ func TestHubChargeDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Unscoped().Delete(&token).Error)
 			require.NoError(t, db.Unscoped().Delete(&user).Error)
 		})
-		h := model.HubCharge{ID: "first", UserID: user.Id, TokenID: token.Id, Reserved: 400_000_000, Quote: "snapshot"}
+		h := model.HubCharge{ID: "first", UserID: user.Id, TokenID: token.Id, Reserved: 400_000_000, Quote: `{"Route":"lane-a"}`}
 		const daily = 500_000_000
 		const global = 2_000_000_000
 		require.NoError(t, db.Model(&scale).Update("value", "500000").Error)
-		assert.ErrorIs(t, model.ReserveHubCharge(h, daily, global), model.ErrHubExposure)
+		assert.ErrorIs(t, model.ReserveHubCharge(h, daily, global, global, model.HubKeyLimits{}), model.ErrHubExposure)
 		require.NoError(t, db.Model(&scale).Update("value", "100000000").Error)
-		require.NoError(t, model.ReserveHubCharge(h, daily, global))
-		assert.ErrorIs(t, model.ReserveHubCharge(h, daily, global), model.ErrHubDuplicate)
+		require.NoError(t, model.ReserveHubCharge(h, daily, global, global, model.HubKeyLimits{}))
+		assert.ErrorIs(t, model.ReserveHubCharge(h, daily, global, global, model.HubKeyLimits{}), model.ErrHubDuplicate)
 		next := h
 		next.ID = "second"
-		assert.ErrorIs(t, model.ReserveHubCharge(next, daily, global), model.ErrHubBudget)
+		assert.ErrorIs(t, model.ReserveHubCharge(next, daily, global, global, model.HubKeyLimits{}), model.ErrHubBudget)
 		require.NoError(t, model.BindHubPurchase(h.ID, "test-purchase"))
 		require.Error(t, model.StageHubUsage(h.ID, "wrong", "usage"))
 		require.NoError(t, model.StageHubUsage(h.ID, "test-purchase", "usage"))
@@ -1815,11 +1815,11 @@ func TestHubChargeDatabaseMatrix(t *testing.T) {
 		assert.Error(t, model.SettleHubCharge(h.ID, h.Reserved+1, 0, ""))
 		require.NoError(t, model.SettleHubCharge(h.ID, 10000, 6000, "usage"))
 		assert.Error(t, model.SettleHubCharge(h.ID, 10000, 6000, "usage"))
-		require.NoError(t, model.ReserveHubCharge(next, daily, global))
+		require.NoError(t, model.ReserveHubCharge(next, daily, global, global, model.HubKeyLimits{}))
 		assert.Error(t, model.BindHubPurchase(next.ID, "test-purchase"))
 		require.NoError(t, model.SettleHubCharge(next.ID, 0, 0, ""))
 		next.ID = "disputed"
-		require.NoError(t, model.ReserveHubCharge(next, daily, global))
+		require.NoError(t, model.ReserveHubCharge(next, daily, global, global, model.HubKeyLimits{}))
 		require.NoError(t, model.WaiveHubCharge(next.ID))
 		assert.Error(t, model.WaiveHubCharge(h.ID))
 		assert.Error(t, model.SettleHubCharge(next.ID, 0, 0, ""))
@@ -1828,9 +1828,9 @@ func TestHubChargeDatabaseMatrix(t *testing.T) {
 		assert.Equal(t, "waived", receipt.State)
 		next.ID = "too-large"
 		next.Reserved = daily
-		assert.ErrorIs(t, model.ReserveHubCharge(next, daily, global), model.ErrHubBudget)
+		assert.ErrorIs(t, model.ReserveHubCharge(next, daily, global, global, model.HubKeyLimits{}), model.ErrHubBudget)
 		next.Reserved = token.RemainQuota
-		assert.ErrorIs(t, model.ReserveHubCharge(next, 800_000_000, global), model.ErrHubBudget)
+		assert.ErrorIs(t, model.ReserveHubCharge(next, 800_000_000, global, global, model.HubKeyLimits{}), model.ErrHubBudget)
 		require.NoError(t, db.First(&user, user.Id).Error)
 		require.NoError(t, db.First(&token, token.Id).Error)
 		assert.Equal(t, 699_990_000, user.Quota)
@@ -1850,7 +1850,7 @@ func TestHubChargeDatabaseMatrix(t *testing.T) {
 				<-start
 				record := h
 				record.ID = id
-				result <- model.ReserveHubCharge(record, daily, global)
+				result <- model.ReserveHubCharge(record, daily, global, global, model.HubKeyLimits{})
 			}()
 		}
 		close(start)
@@ -1872,17 +1872,25 @@ func TestHubChargeDatabaseMatrix(t *testing.T) {
 			require.NoError(t, db.Unscoped().Delete(&other).Error)
 		})
 		require.NoError(t, db.Model(&model.HubCharge{}).Where("user_id = ? AND state = ?", user.Id, "held").Update("created_at", int64(1)).Error)
-		h2 := model.HubCharge{ID: "another", UserID: other.Id, TokenID: otherKey.Id, Reserved: 100_000_000}
-		assert.ErrorIs(t, model.ReserveHubCharge(h2, daily, 0), model.ErrHubExposure)
-		assert.ErrorIs(t, model.ReserveHubCharge(h2, daily, 900_009_999), model.ErrHubExposure)
-		require.NoError(t, model.ReserveHubCharge(h2, daily, 900_010_000))
+		h2 := model.HubCharge{ID: "another", UserID: other.Id, TokenID: otherKey.Id, Reserved: 100_000_000, Quote: h.Quote}
+		assert.ErrorIs(t, model.ReserveHubCharge(h2, daily, 0, global, model.HubKeyLimits{}), model.ErrHubExposure)
+		assert.ErrorIs(t, model.ReserveHubCharge(h2, daily, 900_009_999, global, model.HubKeyLimits{}), model.ErrHubExposure)
+		require.NoError(t, model.ReserveHubCharge(h2, daily, 900_010_000, global, model.HubKeyLimits{}))
+		require.NoError(t, model.SettleHubCharge(h2.ID, 0, 0, ""))
+		// A prior-day hold still limits this lane. The paid and waived rows do not.
+		h2.ID = "pending-ceiling"
+		assert.ErrorIs(t, model.ReserveHubCharge(h2, daily, global, 499_999_999, model.HubKeyLimits{}), model.ErrHubRouteRisk)
+		require.NoError(t, model.ReserveHubCharge(h2, daily, global, 500_000_000, model.HubKeyLimits{}))
 		require.NoError(t, model.SettleHubCharge(h2.ID, 0, 0, ""))
 		// Compete for the last 50M with both wallets still individually funded.
 		h.ID, h.Reserved = "a-final", 50_000_000
 		h2.ID, h2.Reserved = "b-final", 50_000_000
 		start = make(chan struct{})
 		for _, record := range []model.HubCharge{h, h2} {
-			go func() { <-start; result <- model.ReserveHubCharge(record, daily, 850_010_000) }()
+			go func() {
+				<-start
+				result <- model.ReserveHubCharge(record, daily, 850_010_000, global, model.HubKeyLimits{})
+			}()
 		}
 		close(start)
 		a, b = <-result, <-result
@@ -1891,5 +1899,89 @@ func TestHubChargeDatabaseMatrix(t *testing.T) {
 		}
 		assert.NoError(t, a)
 		assert.ErrorIs(t, b, model.ErrHubExposure)
+		// With 400M overdue of 500M and one recent hold, even a small
+		// request that would fit financially must wait for that slot.
+		h2.ID = "wait-for-slot"
+		assert.ErrorIs(t, model.ReserveHubCharge(h2, daily, global, 500_000_000, model.HubKeyLimits{}), model.ErrHubRouteBusy)
+		// Move the first hold back into the generation window for the race.
+		require.NoError(t, db.Model(&model.HubCharge{}).Where("state = ? AND reserved = ?", "held", 400_000_000).Update("created_at", time.Now().Unix()).Error)
+		// Compete again, this time on route headroom, not the global cap.
+		h.ID, h2.ID = "a-route", "b-route"
+		const routeDaily = 600_000_000
+		start = make(chan struct{})
+		for _, record := range []model.HubCharge{h, h2} {
+			go func() {
+				<-start
+				result <- model.ReserveHubCharge(record, routeDaily, global, 500_000_000, model.HubKeyLimits{})
+			}()
+		}
+		close(start)
+		a, b = <-result, <-result
+		if a != nil {
+			a, b = b, a
+		}
+		require.NoError(t, a)
+		assert.ErrorIs(t, b, model.ErrHubRouteRisk)
+		var disputed model.HubCharge
+		require.NoError(t, db.Where("state = ? AND reserved = ?", "held", 400_000_000).Take(&disputed).Error)
+		require.NoError(t, model.DisputeHubCharge(disputed.ID))
+		assert.Error(t, model.SettleHubCharge(disputed.ID, 0, 0, ""))
+		h2.ID = "isolated"
+		assert.ErrorIs(t, model.ReserveHubCharge(h2, daily, global, global, model.HubKeyLimits{}), model.ErrHubRouteRisk)
+		h2.Quote = `{"Route":"lane-b"}`
+		require.NoError(t, model.ReserveHubCharge(h2, daily, global, global, model.HubKeyLimits{}))
+		require.NoError(t, model.WaiveHubCharge(disputed.ID))
+		risks, err := model.HubRouteRisks(db)
+		require.NoError(t, err)
+		assert.Equal(t, int64(100_000_000), risks["lane-a"].Pending)
+		assert.Equal(t, 0, risks["lane-a"].Disputes)
+		assert.Equal(t, int64(50_000_000), risks["lane-b"].Pending)
+		// A key-specific ceiling must not freeze a second key on the same wallet.
+		secondKey := model.Token{UserId: user.Id, Key: "hub-other-key", ExpiredTime: token.ExpiredTime, RemainQuota: 600_000_000}
+		require.NoError(t, db.Create(&secondKey).Error)
+		t.Cleanup(func() { require.NoError(t, db.Unscoped().Delete(&secondKey).Error) })
+		keyHold := model.HubCharge{ID: "session-first", UserID: user.Id, TokenID: secondKey.Id, Quote: `{"Route":"lane-b"}`, Reserved: 20_000_000}
+		now := time.Now().Unix()
+		limits := model.HubKeyLimits{Session: 30_000_000, Start: now - 60, End: now + 3600}
+		require.NoError(t, model.ReserveHubCharge(keyHold, daily, global, global, limits))
+		nextKey := keyHold
+		nextKey.ID = "session-second"
+		for _, limit := range []model.HubKeyLimits{
+			limits, {Hour: 39_999_999}, {Day: 39_999_999}, {Month: 39_999_999},
+			{Session: daily, Start: now - 60, End: now}, {Session: daily, Start: now + 3600, End: now + 7200},
+		} {
+			assert.ErrorIs(t, model.ReserveHubCharge(nextKey, daily, global, global, limit), model.ErrHubKeyLimit)
+		}
+		require.NoError(t, model.BindHubPurchase(keyHold.ID, "session-purchase"))
+		require.NoError(t, model.StageHubUsage(keyHold.ID, "session-purchase", "measured"))
+		require.NoError(t, model.DisputeHubCharge(keyHold.ID))
+		assert.Error(t, model.SettleHubCharge(keyHold.ID, 10_000_000, 6_000_000, "measured"))
+		assert.Error(t, model.ResolveHubDispute(keyHold.ID, 10_000_000, 6_000_000, "changed"))
+		require.NoError(t, model.ResolveHubDispute(keyHold.ID, 10_000_000, 6_000_000, "measured"))
+		assert.Error(t, model.ResolveHubDispute(keyHold.ID, 10_000_000, 6_000_000, "measured"))
+		// Only 10M actually spent: there is now room for exactly one more 20M hold.
+		require.NoError(t, model.ReserveHubCharge(nextKey, daily, global, global, limits))
+		// A later session does not inherit prior-period usage, but its open
+		// reservations still count against the key and the shared account.
+		require.NoError(t, db.Model(&model.HubCharge{}).Where("token_id = ?", secondKey.Id).Update("created_at", now-120).Error)
+		nextKey.ID = "later-session"
+		require.NoError(t, model.ReserveHubCharge(nextKey, daily, global, global, limits))
+		// Race the same key within a single session, leaving room for one hold.
+		start = make(chan struct{})
+		for _, id := range []string{"session-a", "session-b"} {
+			record := nextKey
+			record.Reserved, record.ID = 10_000_000, id
+			go func() {
+				<-start
+				result <- model.ReserveHubCharge(record, daily, global, global, limits)
+			}()
+		}
+		close(start)
+		a, b = <-result, <-result
+		if a != nil {
+			a, b = b, a
+		}
+		require.NoError(t, a)
+		assert.ErrorIs(t, b, model.ErrHubKeyLimit)
 	})
 }

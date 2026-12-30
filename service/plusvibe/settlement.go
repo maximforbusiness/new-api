@@ -9,9 +9,20 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// Keep the full reserve encumbered. A dispute is durable across tariff reloads
+// and restarts, and cannot be cleared by the background worker.
+func (r *Relay) dispute(id string) {
+	if err := model.DisputeHubCharge(id); err != nil {
+		r.pause.Store(&pauseMarker{})
+		common.SysError(common.LogText("Hub unable to quarantine operation=%s; paused", id))
+		return
+	}
+	common.SysError(common.LogText("Hub supplier mismatch: operation=%s; route quarantined", id))
+}
+
 // Only the ledger transaction winner emits the secondary log. The worker
 // never receives a request body, client context or an API credential.
-func (r *Relay) finish(ctx context.Context, c *gin.Context, id, rid string, q quote, u usage, encoded string) bool {
+func (r *Relay) finish(ctx context.Context, c *gin.Context, id, rid string, q quote, u usage, encoded string, disputed bool) bool {
 	p := q.Policy
 	l := lanes[p.Name]
 	if !p.valid() || p.UserID <= 0 || p.TokenID <= 0 || q.Route != l.pin() || providerID(rid) == "" {
@@ -29,7 +40,25 @@ func (r *Relay) finish(ctx context.Context, c *gin.Context, id, rid string, q qu
 		return false
 	}
 	cost, err := common.QuotaFromDecimalStrict(u.amount(q.Buy))
-	if err != nil || cost <= 0 || cost > charge || !r.confirmed(ctx, rid, u, cost, l) || model.SettleHubCharge(id, charge, cost, encoded) != nil {
+	if err != nil || cost <= 0 || cost > charge {
+		return false
+	}
+	switch r.checkHistory(ctx, rid, u, cost, l) {
+	case historyMatched:
+		if disputed {
+			err = model.ResolveHubDispute(id, charge, cost, encoded)
+		} else {
+			err = model.SettleHubCharge(id, charge, cost, encoded)
+		}
+	case historyConflict:
+		if !disputed {
+			r.dispute(id)
+		}
+		return false
+	default:
+		return false
+	}
+	if err != nil {
 		return false
 	}
 	other := model.NewLogOther()
@@ -50,15 +79,15 @@ func (r *Relay) finish(ctx context.Context, c *gin.Context, id, rid string, q qu
 	return true
 }
 
-const reviewAge = 3 * time.Minute // longer than generation and history deadlines combined
+const reviewAge = model.HubReviewAge
 
 func (r *Relay) reconcile(ctx context.Context, h model.HubCharge) bool {
 	var q quote
 	var u usage
-	if r.monitor || h.State != "held" || h.ProviderID == nil || common.UnmarshalJsonStr(h.Quote, &q) != nil || common.UnmarshalJsonStr(h.Usage, &u) != nil || q.Policy.UserID != h.UserID || q.Policy.TokenID != h.TokenID {
+	if r.monitor || h.State != "held" && h.State != "disputed" || h.ProviderID == nil || common.UnmarshalJsonStr(h.Quote, &q) != nil || common.UnmarshalJsonStr(h.Usage, &u) != nil || q.Policy.UserID != h.UserID || q.Policy.TokenID != h.TokenID {
 		return false
 	}
-	return r.finish(ctx, nil, h.ID, *h.ProviderID, q, u, h.Usage)
+	return r.finish(ctx, nil, h.ID, *h.ProviderID, q, u, h.Usage, h.State == "disputed")
 }
 
 func (r *Relay) reconcileLoop(ctx context.Context) {

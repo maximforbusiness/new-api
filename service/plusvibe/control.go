@@ -52,7 +52,18 @@ func (r *Relay) control(w http.ResponseWriter, req *http.Request) {
 	switch req.Method + " " + req.URL.Path {
 	case "GET /status":
 		b := r.current.Load()
-		result = map[string]any{"read_only": r.monitor, "paused": r.pause.Load() != nil, "fresh_and_active": r.active(b), "book": b,
+		risks, err := model.HubRouteRisks(model.DB)
+		if err != nil {
+			w.WriteHeader(503)
+			return
+		}
+		parallel := make(map[string]int)
+		if b != nil && !r.monitor {
+			for _, q := range b.Quotes {
+				parallel[q.Route] = risks[q.Route].ParallelLimit(q.Policy.RoutePending * units)
+			}
+		}
+		result = map[string]any{"route_parallel_limit": parallel, "route_risk": risks, "read_only": r.monitor, "paused": r.pause.Load() != nil, "fresh_and_active": r.active(b), "book": b,
 			"anti_abuse": map[string]uint64{"throttled": r.guard.throttled.Load(), "access_denied": r.guard.denied.Load(), "oversized": r.guard.oversized.Load(), "exposure_stops": r.guard.budgetStops.Load()},
 		}
 	case "GET /pending":
@@ -95,7 +106,7 @@ func (r *Relay) control(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		var h model.HubCharge
-		if model.DB.Where("id = ? AND state = ? AND created_at <= ?", id, "held", time.Now().Add(-reviewAge).Unix()).Take(&h).Error != nil {
+		if model.DB.Where("id = ? AND state IN ('held','disputed') AND created_at <= ?", id, time.Now().Add(-reviewAge).Unix()).Take(&h).Error != nil {
 			w.WriteHeader(409)
 			return
 		}
