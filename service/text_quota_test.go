@@ -1793,6 +1793,17 @@ func TestHubChargeDatabaseMatrix(t *testing.T) {
 		next.ID = "second"
 		assert.ErrorIs(t, model.ReserveHubCharge(next, daily), model.ErrHubBudget)
 		require.NoError(t, model.BindHubPurchase(h.ID, "test-purchase"))
+		require.Error(t, model.StageHubUsage(h.ID, "wrong", "usage"))
+		require.NoError(t, model.StageHubUsage(h.ID, "test-purchase", "usage"))
+		require.Error(t, model.StageHubUsage(h.ID, "test-purchase", "changed"))
+		pending, err := model.PendingHubCharges("", time.Now().Unix(), true)
+		require.NoError(t, err)
+		require.Len(t, pending, 1)
+		assert.Equal(t, "usage", pending[0].Usage)
+		_, err = model.HubReceipt(user.Id+1, token.Id, h.ID)
+		assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
+		_, err = model.HubReceipt(user.Id, token.Id+1, h.ID)
+		assert.ErrorIs(t, err, gorm.ErrRecordNotFound)
 		assert.Error(t, model.SettleHubCharge(h.ID, -1, 0, ""))
 		assert.Error(t, model.SettleHubCharge(h.ID, h.Reserved+1, 0, ""))
 		require.NoError(t, model.SettleHubCharge(h.ID, 10000, 6000, "usage"))
@@ -1800,6 +1811,14 @@ func TestHubChargeDatabaseMatrix(t *testing.T) {
 		require.NoError(t, model.ReserveHubCharge(next, daily))
 		assert.Error(t, model.BindHubPurchase(next.ID, "test-purchase"))
 		require.NoError(t, model.SettleHubCharge(next.ID, 0, 0, ""))
+		next.ID = "disputed"
+		require.NoError(t, model.ReserveHubCharge(next, daily))
+		require.NoError(t, model.WaiveHubCharge(next.ID))
+		assert.Error(t, model.WaiveHubCharge(h.ID))
+		assert.Error(t, model.SettleHubCharge(next.ID, 0, 0, ""))
+		receipt, err := model.HubReceipt(user.Id, token.Id, next.ID)
+		require.NoError(t, err)
+		assert.Equal(t, "waived", receipt.State)
 		next.ID = "too-large"
 		next.Reserved = daily
 		assert.ErrorIs(t, model.ReserveHubCharge(next, daily), model.ErrHubBudget)

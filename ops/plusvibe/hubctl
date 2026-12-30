@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Private operations console. No credentials, network listener or client payloads.
+set -euo pipefail
+socket=${HUB_PLUSVIBE_CONTROL_DIR:?Set the private runtime directory}/control.sock
+[[ -S $socket && -O $socket ]] || { echo 'Missing private socket' >&2; exit 1; }
+command=${1:-status}
+args=(--silent --show-error --fail --max-time 35 --unix-socket "$socket" --noproxy '*')
+path=/$command
+case "$command" in
+  status) ;;
+  pending)
+    if [[ -n ${2:-} ]]; then
+      [[ $2 =~ ^[a-f0-9]{64}$ ]] || exit 2
+      path+="?after=$2"
+    fi ;;
+  pause|reload|resume)
+    args+=(-X POST -H "X-Hub-Confirm: $path") ;;
+  recheck|waive)
+    [[ ${2:-} =~ ^[a-f0-9]{64}$ ]] || exit 2
+    if [[ $command == waive && ${3:-} != --accept-loss ]]; then
+      echo 'Review the operation, pause admission, then confirm with --accept-loss' >&2
+      exit 2
+    fi
+    args+=(-X POST -H "X-Hub-Confirm: $path:$2")
+    path+="?id=$2" ;;
+  *) echo 'hubctl status | pending [after] | pause | reload | resume | recheck ID | waive ID --accept-loss' >&2; exit 2 ;;
+esac
+curl "${args[@]}" "http://operator.invalid:48117$path"
+echo

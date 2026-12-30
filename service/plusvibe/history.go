@@ -13,8 +13,8 @@ import (
 
 // x-pv-cost-rub is only an estimate. Confirm the actual pinned purchase, even
 // for SSE, using the provider's own opaque identifier, never a client identifier.
-func (r *Relay) confirmed(id string, u usage, expected int) bool {
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+func (r *Relay) confirmed(parent context.Context, id string, u usage, expected int, l lane) bool {
+	ctx, cancel := context.WithTimeout(parent, 10*time.Second)
 	defer cancel()
 	for _, delay := range []time.Duration{0, 300 * time.Millisecond, time.Second, 2 * time.Second} {
 		if delay > 0 {
@@ -56,7 +56,7 @@ func (r *Relay) confirmed(id string, u usage, expected int) bool {
 			return false
 		}
 		row := history.Data[0]
-		if row.ID != id || row.Model != Model || row.Route != "garnet" || row.Address != pin || row.Status != "completed" {
+		if row.ID != id || row.Model != l.Name && row.Model != l.API || row.Route != "garnet" || row.Address != l.pin() || row.Status != "completed" {
 			return false
 		}
 		input := u.Input + u.Read + u.Write

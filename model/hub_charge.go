@@ -139,3 +139,49 @@ func SettleHubCharge(id string, charge, confirmedCost int, usage string) error {
 		return nil
 	})
 }
+
+// StageHubUsage persists only validated counters, before the history lookup.
+// Incomplete streams and attempts without a provider UUID are never staged.
+func StageHubUsage(id, providerID, usage string) error {
+	if providerID == "" || usage == "" {
+		return ErrHubBudget
+	}
+	result := DB.Model(&HubCharge{}).Where("id = ? AND provider_id = ? AND state = ?", id, providerID, "held").Where(map[string]any{"usage": ""}).Update("usage", usage)
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrHubDuplicate
+	}
+	return nil
+}
+
+func HubReceipt(userID, tokenID int, id string) (HubCharge, error) {
+	var h HubCharge
+	err := DB.Where("user_id = ? AND token_id = ? AND id = ?", userID, tokenID, id).Take(&h).Error
+	return h, err
+}
+
+// Keyset pagination also lets the reconciler advance past disputed entries.
+func PendingHubCharges(after string, before int64, stagedOnly bool) ([]HubCharge, error) {
+	var rows []HubCharge
+	query := DB.Where("state = ? AND created_at <= ? AND id > ?", "held", before, after)
+	if stagedOnly {
+		query = query.Where("provider_id IS NOT NULL").Not(map[string]any{"usage": ""})
+	}
+	err := query.Order("id").Limit(25).Find(&rows).Error
+	return rows, err
+}
+
+// Waivers do not mutate wallet balances. The conditional update competes
+// with settlement's final CAS: a losing debit rolls back in its entirety.
+func WaiveHubCharge(id string) error {
+	result := DB.Model(&HubCharge{}).Where("id = ? AND state = ?", id, "held").Update("state", "waived")
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != 1 {
+		return ErrHubDuplicate
+	}
+	return nil
+}

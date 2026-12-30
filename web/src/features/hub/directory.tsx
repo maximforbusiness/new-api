@@ -84,15 +84,20 @@ export function Reference() {
     </p>
   )
 }
-export function FamilyLinks() {
+export function FamilyLinks({ developers = false }: { developers?: boolean }) {
   return (
     <div className='row families'>
       {families.map((f) => {
         const first = models.find((m) => m.family === f.id)
         if (!first) throw new Error(f.id)
         return (
-          <a key={f.id} href={modelPath(f.title ? f : first)}>
+          <a
+            key={f.id}
+            id={developers ? `developer-${f.id}` : undefined}
+            href={modelPath(f.title ? f : first)}
+          >
             <Mark family={f.id} />
+            {developers && f.developer !== f.name && `${f.developer} · `}
             {f.name}
           </a>
         )
@@ -109,7 +114,7 @@ export function Directory({ items }: { items: Model[] }) {
           className='card'
           href={modelPath(m)}
           key={m.id}
-          data-model={`${m.name} ${m.id} ${m.rate.apiModel} ${m.task} ${m.title} ${m.family}`}
+          data-model={`${m.name} ${m.id} ${m.rate.apiModel} ${m.task} ${m.title} ${m.family} ${families.find((f) => f.id === m.family)?.developer ?? ''}`}
         >
           <div className='card-title'>
             <Mark family={m.family} />
@@ -216,6 +221,17 @@ export function ModelArticle({
         <span>
           {text.identifier}: <code>{modelId}</code>
         </span>
+        {family && (
+          <a
+            href={
+              family.title
+                ? modelPath(family)
+                : `/models/#developer-${family.id}`
+            }
+          >
+            {text.developer}: {family.developer}
+          </a>
+        )}
         <a href='#rates'>{t('Token prices')} ↓</a>
         <a href={`/calculator/#${m.id}`}>{t('Calculator')} →</a>
       </div>
@@ -346,7 +362,18 @@ export function FamilyComparison({ items }: { items: Model[] }) {
           {
             id: 'model',
             header: t('Model'),
-            cell: (m) => <a href={modelPath(m)}>{m.name}</a>,
+            cell: (m) => (
+              <>
+                <a href={modelPath(m)}>{m.name}</a>
+                <br />
+                <a
+                  href={`/calculator/#${m.id}`}
+                  aria-label={`${t('Calculator')}: ${m.name}`}
+                >
+                  {t('Calculator')} →
+                </a>
+              </>
+            ),
           },
           {
             id: 'context',

@@ -17,13 +17,13 @@ var invalidResult = errors.New("PlusVibe result requires reconciliation")
 type usage struct{ Input, Output, Read, Write int }
 
 func (u usage) amount(p rates) decimal.Decimal {
-	// Only called with validated, disjoint counts (<=600k) and bounded rates.
+	// Only called with validated, disjoint counts (<=1,048,576) and bounded rates.
 	return decimal.NewFromInt(int64(u.Input)*int64(p.Input) + int64(u.Output)*int64(p.Output) + int64(u.Read)*int64(p.Read) + int64(u.Write)*int64(p.Write))
 }
 
 // Both OpenAI protocols include cached tokens in their input total. Never
 // infer usage by tokenizing the output or by looking at the price charged.
-func measure(raw ojson.Result, responses bool, limit int) (usage, error) {
+func measure(raw ojson.Result, responses bool, limit, contextLimit int) (usage, error) {
 	input, output := "prompt_tokens", "completion_tokens"
 	if responses {
 		input, output = "input_tokens", "output_tokens"
@@ -38,7 +38,7 @@ func measure(raw ojson.Result, responses bool, limit int) (usage, error) {
 			if !v.Exists() {
 				continue
 			}
-			if v.Type != ojson.Number || len(v.Raw) > 6 || strings.Trim(v.Raw, "0123456789") != "" || v.Int() > contextLimit || n >= 0 && int64(n) != v.Int() {
+			if v.Type != ojson.Number || len(v.Raw) > 7 || strings.Trim(v.Raw, "0123456789") != "" || v.Int() > int64(contextLimit) || n >= 0 && int64(n) != v.Int() {
 				return -1
 			}
 			n = int(v.Int())
@@ -66,14 +66,14 @@ const resultLimit = 16 << 20
 
 // Keep the final usage event and terminator until the ledger commits. Earlier
 // deltas are delivered immediately. Drain independently of a client disconnect.
-func readResult(res *http.Response, w http.ResponseWriter, stream, responses bool, limit int, key string) (usage, []byte, error) {
+func readResult(res *http.Response, w http.ResponseWriter, stream, responses bool, limit int, key string, l lane) (usage, []byte, error) {
 	if res.StatusCode != 200 || res.Header.Get("X-PV-Dropped-Params") != "" {
 		return usage{}, nil, invalidResult
 	}
 	if lane := res.Header.Get("X-Plusvibe-Route"); lane != "" && lane != "garnet" {
 		return usage{}, nil, invalidResult
 	}
-	if route := res.Header.Get("X-Plusvibe-Model"); route != "" && route != pin {
+	if route := res.Header.Get("X-Plusvibe-Model"); route != "" && route != l.pin() {
 		return usage{}, nil, invalidResult
 	}
 	typ, _, _ := strings.Cut(res.Header.Get("Content-Type"), ";")
@@ -83,18 +83,18 @@ func readResult(res *http.Response, w http.ResponseWriter, stream, responses boo
 			return usage{}, nil, invalidResult
 		}
 		data, err := io.ReadAll(reader)
-		if err != nil || len(data) >= resultLimit || bytes.Contains(data, []byte(key)) || !ojson.ValidBytes(data) {
+		if err != nil || len(data) >= resultLimit || key != "" && bytes.Contains(data, []byte(key)) || !ojson.ValidBytes(data) {
 			return usage{}, nil, invalidResult
 		}
-		payload, err := publicEnvelope(string(data))
+		payload, err := publicEnvelope(string(data), l)
 		if err != nil {
 			return usage{}, nil, err
 		}
 		obj := ojson.Parse(payload)
-		if !validResult(obj) || responses && obj.Get("status").Str != "completed" || !responses && !obj.Get("choices.0.message").IsObject() {
+		if !validResult(obj, l) || responses && obj.Get("status").Str != "completed" || !responses && !obj.Get("choices.0.message").IsObject() {
 			return usage{}, nil, invalidResult
 		}
-		u, err := measure(obj.Get("usage"), responses, limit)
+		u, err := measure(obj.Get("usage"), responses, limit, l.Context)
 		return u, []byte(payload), err
 	}
 	if typ != "text/event-stream" {
@@ -116,7 +116,7 @@ func readResult(res *http.Response, w http.ResponseWriter, stream, responses boo
 			continue
 		}
 		payload, ok := strings.CutPrefix(line, "data:")
-		if !ok || strings.Contains(line, key) {
+		if !ok || key != "" && strings.Contains(line, key) {
 			return usage{}, nil, invalidResult
 		}
 		payload = strings.TrimSpace(payload)
@@ -126,12 +126,12 @@ func readResult(res *http.Response, w http.ResponseWriter, stream, responses boo
 		if final != nil || !ojson.Valid(payload) {
 			return usage{}, nil, invalidResult
 		}
-		payload, err := publicEnvelope(payload)
+		payload, err := publicEnvelope(payload, l)
 		if err != nil {
 			return usage{}, nil, err
 		}
 		obj := ojson.Parse(payload)
-		if !validResult(obj) {
+		if !validResult(obj, l) {
 			return usage{}, nil, invalidResult
 		}
 		frame := "data: " + payload + "\n\n"
@@ -144,17 +144,17 @@ func readResult(res *http.Response, w http.ResponseWriter, stream, responses boo
 			frame = "event: " + kind + "\n" + frame
 			if kind == "response.completed" {
 				result := obj.Get("response")
-				if !validResult(result) || result.Get("status").Str != "completed" {
+				if !validResult(result, l) || result.Get("status").Str != "completed" {
 					return usage{}, nil, invalidResult
 				}
-				u, err := measure(result.Get("usage"), true, limit)
+				u, err := measure(result.Get("usage"), true, limit, l.Context)
 				return u, []byte(frame), err
 			}
 		} else {
 			hasChoice = hasChoice || obj.Get("choices.0.delta").IsObject()
 			if value := obj.Get("usage"); value.Exists() && value.Type != ojson.Null {
 				var err error
-				u, err = measure(value, false, limit)
+				u, err = measure(value, false, limit, l.Context)
 				if err != nil {
 					return usage{}, nil, err
 				}
@@ -169,23 +169,23 @@ func readResult(res *http.Response, w http.ResponseWriter, stream, responses boo
 	return usage{}, nil, invalidResult
 }
 
-func validResult(obj ojson.Result) bool {
+func validResult(obj ojson.Result, l lane) bool {
 	name := obj.Get("model")
-	return obj.IsObject() && obj.Get("error").Type == ojson.Null && (!name.Exists() || name.Str == Model)
+	return obj.IsObject() && obj.Get("error").Type == ojson.Null && (!name.Exists() || name.Str == l.Name)
 }
 
 // Normalize protocol metadata only. Never rewrite model names quoted in text.
-func publicEnvelope(payload string) (string, error) {
+func publicEnvelope(payload string, l lane) (string, error) {
 	for _, path := range []string{"model", "response.model"} {
 		name := ojson.Get(payload, path)
-		if !name.Exists() || name.Str == Model {
+		if !name.Exists() || name.Str == l.Name {
 			continue
 		}
-		if name.Str != pin {
+		if name.Str != l.pin() && name.Str != l.API {
 			return "", invalidResult
 		}
 		var err error
-		payload, err = ojson.Set(payload, path, Model)
+		payload, err = ojson.Set(payload, path, l.Name)
 		if err != nil {
 			return "", invalidResult
 		}

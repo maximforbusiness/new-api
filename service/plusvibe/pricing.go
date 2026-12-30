@@ -4,14 +4,18 @@ package plusvibe
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"errors"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
 	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -28,7 +32,24 @@ const (
 	// 1 quota = 10^-8 RUB. A kopeck per million is one quota per token.
 	units        = 100_000_000
 	contextLimit = 600_000
+	flash1017    = "deepseek-v4.1-flash-1017"
+	pro0813      = "deepseek-v4-pro-0813"
+	brokerSocket = "/run/bbsecrets-hub.sock"
 )
+
+// These are reviewed supplier identifiers, not prices or permission to sell.
+type lane struct {
+	Name, API string
+	Context   int
+}
+
+var lanes = map[string]lane{
+	Model:     {Model, Model, contextLimit},
+	flash1017: {flash1017, flash1017, contextLimit},
+	pro0813:   {pro0813, "deepseek/" + pro0813, 1_048_576},
+}
+
+func (l lane) pin() string { return l.API + ":garnet" }
 
 type rates struct {
 	Input  int `json:"input"`
@@ -37,16 +58,28 @@ type rates struct {
 	Write  int `json:"cache_write"`
 }
 
+type customer struct {
+	UserID  int `json:"user_id"`
+	TokenID int `json:"token_id"`
+}
+type offer struct {
+	Name   string `json:"model"`
+	Retail rates  `json:"kopecks_per_million"`
+}
+
 type policy struct {
-	Version   string `json:"version"`
-	Retail    rates  `json:"kopecks_per_million"`
-	Margin    int    `json:"min_margin_bps"`
-	Overhead  *int   `json:"purchase_overhead_bps"`
-	Daily     int    `json:"daily_rub"`
-	PerCall   int    `json:"per_call_rub"`
-	MaxOutput uint   `json:"max_output"`
-	UserID    int    `json:"user_id"`
-	TokenID   int    `json:"token_id"`
+	Version   string     `json:"version"`
+	Retail    rates      `json:"kopecks_per_million"`
+	Margin    int        `json:"min_margin_bps"`
+	Overhead  *int       `json:"purchase_overhead_bps"`
+	Daily     int        `json:"daily_rub"`
+	PerCall   int        `json:"per_call_rub"`
+	MaxOutput uint       `json:"max_output"`
+	UserID    int        `json:"user_id"`
+	TokenID   int        `json:"token_id"`
+	Customers []customer `json:"customers,omitempty"`
+	Offers    []offer    `json:"offers,omitempty"`
+	Name      string     `json:"model,omitempty"`
 }
 
 type quote struct {
@@ -54,20 +87,32 @@ type quote struct {
 	Buy     rates
 	Checked time.Time
 	Route   string
+	Stream  bool
+}
+
+type priceBook struct {
+	Checked  time.Time
+	Policies map[string]policy
+	Quotes   map[string]*quote
+	Buyers   map[int]int
 }
 
 type Relay struct {
-	config  policy
-	key     string
-	client  *http.Client
-	current atomic.Pointer[quote]
+	path      string
+	monitor   bool
+	paused    atomic.Bool
+	refreshMu sync.Mutex
+	key       string
+	client    *http.Client
+	current   atomic.Pointer[priceBook]
 }
 
+var versionLabel = regexp.MustCompile(`^[A-Za-z0-9._-]{1,65}$`)
 var badPrice = errors.New("unavailable or unsafe PlusVibe price")
 
 func (p policy) valid() bool {
-	return regexp.MustCompile(`^[A-Za-z0-9._-]{1,48}$`).MatchString(p.Version) &&
-		p.UserID > 0 && p.TokenID > 0 &&
+	return versionLabel.MatchString(p.Version) &&
+		lanes[p.Name].Context > 0 &&
 		p.Margin > 0 && p.Margin < 10000 &&
 		p.Overhead != nil && *p.Overhead >= 0 && *p.Overhead <= 10000 &&
 		p.Daily >= p.PerCall && p.Daily <= 1000000 &&
@@ -75,6 +120,64 @@ func (p policy) valid() bool {
 		p.MaxOutput > 0 && p.MaxOutput <= 393216 &&
 		min(p.Retail.Input, p.Retail.Output, p.Retail.Read, p.Retail.Write) > 0 &&
 		max(p.Retail.Input, p.Retail.Output, p.Retail.Read, p.Retail.Write) <= common.MaxQuota
+}
+
+// A single daily cap is shared across this user's keys and models. The
+// accepted snapshot contains only the caller, never the other customers.
+func loadPolicy(path string) (*priceBook, error) {
+	var p policy
+	info, err := os.Lstat(path)
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 || info.Size() > 1<<20 {
+		return nil, badPrice
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil || len(raw) > 1<<20 || common.Unmarshal(raw, &p) != nil {
+		return nil, badPrice
+	}
+	customers, offers := p.Customers, p.Offers
+	if len(customers) == 0 {
+		customers = []customer{{p.UserID, p.TokenID}}
+	} else if p.UserID != 0 || p.TokenID != 0 {
+		return nil, badPrice
+	}
+	if len(offers) == 0 {
+		offers = []offer{{Model, p.Retail}}
+	} else if p.Retail != (rates{}) {
+		return nil, badPrice
+	}
+	if p.Name != "" || len(p.Version) > 48 {
+		return nil, badPrice
+	}
+	b := &priceBook{Policies: make(map[string]policy), Quotes: make(map[string]*quote), Buyers: make(map[int]int)}
+	for _, buyer := range customers {
+		if buyer.UserID <= 0 || buyer.TokenID <= 0 || b.Buyers[buyer.TokenID] != 0 {
+			return nil, badPrice
+		}
+		b.Buyers[buyer.TokenID] = buyer.UserID
+	}
+	p.UserID, p.TokenID = 0, 0
+	p.Customers = nil
+	p.Offers = nil
+	version := p.Version
+	for _, item := range offers {
+		p.Version = version
+		p.Name, p.Retail = item.Name, item.Retail
+
+		if !p.valid() || p.Name == flash1017 && p.MaxOutput > 131072 || b.Policies[p.Name].Name != "" {
+			return nil, badPrice
+		}
+
+		// Tie a client price lock to the actual terms even if the operator
+		// accidentally reuses a human-readable version label.
+		terms, err := common.Marshal(p)
+		if err != nil {
+			return nil, badPrice
+		}
+		digest := sha256.Sum256(terms)
+		p.Version += fmt.Sprintf("-%x", digest[:8])
+		b.Policies[p.Name] = p
+	}
+	return b, nil
 }
 
 // Start requires a dedicated, closed loopback instance. It must not be run
@@ -86,33 +189,50 @@ func Start(ctx context.Context, path string) (*Relay, error) {
 		operation_setting.GetCurrencySymbol() != "₽" || operation_setting.GetGeneralSetting().CustomCurrencyExchangeRate != 1 {
 		return nil, errors.New("PlusVibe requires a private, exclusive loopback RUB gateway")
 	}
-	var p policy
-	data, err := os.ReadFile(path)
-	if err != nil || common.Unmarshal(data, &p) != nil || !p.valid() {
+	if _, err := loadPolicy(path); err != nil {
 		return nil, errors.New("invalid PlusVibe policy")
 	}
-	dir := os.Getenv("CREDENTIALS_DIRECTORY")
-	if !filepath.IsAbs(dir) {
-		return nil, errors.New("missing PlusVibe credential directory")
+	transport := &http.Transport{ResponseHeaderTimeout: 45 * time.Second, IdleConnTimeout: 70 * time.Second}
+	r := &Relay{path: path, monitor: os.Getenv("HUB_PLUSVIBE_MODE") != "live"}
+	if os.Getenv("HUB_PLUSVIBE_TRANSPORT") == "broker" {
+		transport.DialContext = func(ctx context.Context, _, _ string) (net.Conn, error) {
+			return (&net.Dialer{}).DialContext(ctx, "unix", brokerSocket)
+		}
+	} else {
+		if os.Getenv("HUB_PLUSVIBE_TRANSPORT") != "" {
+			return nil, errors.New("invalid PlusVibe transport")
+		}
+		dir := os.Getenv("CREDENTIALS_DIRECTORY")
+		if !filepath.IsAbs(dir) {
+			return nil, errors.New("missing PlusVibe credential directory")
+		}
+		keyFile := filepath.Join(dir, "plusvibe")
+		info, err := os.Lstat(keyFile)
+		if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 4096 {
+			return nil, errors.New("unsafe PlusVibe credential")
+		}
+		raw, err := os.ReadFile(keyFile)
+		key := strings.TrimSpace(string(raw))
+		if err != nil || len(key) < 16 || len(key) > 4096 || !regexp.MustCompile(`^[A-Za-z0-9._~-]+$`).MatchString(key) {
+			return nil, errors.New("invalid PlusVibe credential")
+		}
+		r.key = key
 	}
-	keyFile := filepath.Join(dir, "plusvibe")
-	info, err := os.Lstat(keyFile)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 4096 {
-		return nil, errors.New("unsafe PlusVibe credential")
+	if !r.monitor && os.Getenv("HUB_PLUSVIBE_CONTROL_DIR") == "" {
+		return nil, errors.New("live mode requires local control")
 	}
-	raw, err := os.ReadFile(keyFile)
-	key := strings.TrimSpace(string(raw))
-	if err != nil || len(key) < 16 || len(key) > 4096 || !regexp.MustCompile(`^[A-Za-z0-9._~-]+$`).MatchString(key) {
-		return nil, errors.New("invalid PlusVibe credential")
-	}
-	if err = model.DB.AutoMigrate(&model.HubCharge{}); err != nil {
+	if err := model.DB.AutoMigrate(&model.HubCharge{}); err != nil {
 		return nil, err
 	}
-	r := &Relay{config: p, key: key, client: &http.Client{
-		Transport:     &http.Transport{ResponseHeaderTimeout: 45 * time.Second, IdleConnTimeout: 70 * time.Second},
-		Timeout:       100 * time.Second,
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	r.client = &http.Client{Transport: transport, Timeout: 100 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	// Require a local resume after each live start, including restarts after a pause.
+	r.paused.Store(!r.monitor)
+	if err := r.startControl(ctx); err != nil {
+		return nil, err
+	}
+	if !r.monitor {
+		go r.reconcileLoop(ctx)
+	}
 	go func() {
 		ticker := time.NewTicker(time.Minute)
 		defer ticker.Stop()
@@ -131,11 +251,17 @@ func Start(ctx context.Context, path string) (*Relay, error) {
 }
 
 func (r *Relay) request(ctx context.Context, method, path string, body []byte, stream bool) (*http.Response, error) {
-	req, err := http.NewRequestWithContext(ctx, method, base+path, bytes.NewReader(body))
+	target := base
+	if r.key == "" {
+		target = "http://broker.invalid/v1"
+	}
+	req, err := http.NewRequestWithContext(ctx, method, target+path, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+r.key)
+	if r.key != "" {
+		req.Header.Set("Authorization", "Bearer "+r.key)
+	}
 	req.Header.Set("Accept", "application/json")
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
@@ -147,6 +273,8 @@ func (r *Relay) request(ctx context.Context, method, path string, body []byte, s
 }
 
 func (r *Relay) refresh(parent context.Context) (err error) {
+	r.refreshMu.Lock()
+	defer r.refreshMu.Unlock()
 	defer func() {
 		if err != nil {
 			r.current.Store(nil)
@@ -154,6 +282,10 @@ func (r *Relay) refresh(parent context.Context) (err error) {
 	}()
 	ctx, cancel := context.WithTimeout(parent, 15*time.Second)
 	defer cancel()
+	book, err := loadPolicy(r.path)
+	if err != nil {
+		return err
+	}
 	checked := time.Now()
 	res, err := r.request(ctx, "GET", "/pricing", nil, false)
 	if err != nil {
@@ -170,15 +302,32 @@ func (r *Relay) refresh(parent context.Context) (err error) {
 	if err != nil || len(body) >= 4<<20 {
 		return badPrice
 	}
-	buy, err := r.config.purchase(body)
-	if err != nil {
-		return err
+	book.Checked = checked
+	for name, p := range book.Policies {
+		// Only 1214 has been piloted. Additional routes are preview-only
+		// until individually verified and explicitly admitted in code.
+		if !r.monitor && name != Model {
+			continue
+		}
+		buy, err := p.purchase(body)
+		if err != nil || r.key == "" && max(buy.Input, buy.Output) > 10000 {
+			continue
+		}
+		book.Quotes[name] = &quote{Policy: p, Buy: buy, Checked: checked, Route: lanes[name].pin()}
 	}
-	r.current.Store(&quote{r.config, buy, checked, pin})
+	if len(book.Quotes) == 0 {
+		return badPrice
+	}
+	r.current.Store(book)
 	return nil
 }
 
 func (p policy) purchase(data []byte) (rates, error) {
+	l := lanes[p.Name]
+	if l.Context == 0 {
+		return rates{}, badPrice
+	}
+	pin := l.pin()
 	var catalog struct {
 		Currency string
 		Data     []struct {
@@ -192,7 +341,7 @@ func (p policy) purchase(data []byte) (rates, error) {
 	var buy rates
 	found := false
 	for _, row := range catalog.Data {
-		if row.Model != Model {
+		if row.Model != l.Name {
 			continue
 		}
 		if found {
@@ -207,7 +356,7 @@ func (p policy) purchase(data []byte) (rates, error) {
 			}
 			// Reject new tiers, fees and ambiguous aliases until the contract is reviewed.
 			if name != pin || alias != "garnet" || found || len(v) != 9 || string(v["cacheable"]) != "true" ||
-				common.Unmarshal(v["addressAs"], &address) != nil || address != pin && address != Model ||
+				common.Unmarshal(v["addressAs"], &address) != nil || address != pin && address != l.API ||
 				string(v["isDefault"]) != "true" && string(v["isDefault"]) != "false" {
 				return rates{}, badPrice
 			}
@@ -248,6 +397,6 @@ func (p policy) purchase(data []byte) (rates, error) {
 	return buy, nil
 }
 
-func (r *Relay) active(q *quote) bool {
-	return q != nil && q == r.current.Load() && time.Since(q.Checked) >= 0 && time.Since(q.Checked) < 90*time.Second
+func (r *Relay) active(b *priceBook) bool {
+	return b != nil && !r.paused.Load() && b == r.current.Load() && time.Since(b.Checked) >= 0 && time.Since(b.Checked) < 90*time.Second
 }

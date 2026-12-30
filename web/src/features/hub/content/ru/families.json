@@ -1,6 +1,7 @@
 [
   {
     "id": "deepseek",
+    "developer": "DeepSeek",
     "name": "DeepSeek",
     "title": "DeepSeek API: Flash 1214, 1017 или V4 Pro — цены и ключ",
     "description": "Сравните цены версий DeepSeek API, чтение кэша и контекст. Где получить API key, как проверить ID и перейти с Flash 1017 на 1214 без подмены модели.",
@@ -11,6 +12,7 @@
   },
   {
     "id": "claude",
+    "developer": "Anthropic",
     "name": "Claude",
     "title": "Claude API: выбор между Opus, Sonnet и Haiku, цены версий",
     "description": "Claude через API: что сравнить у Opus и Sonnet 5.6 и 5.5, когда попробовать Haiku, чем API отличается от подписки и что проверить для Claude Code.",
@@ -21,6 +23,7 @@
   },
   {
     "id": "gemini",
+    "developer": "Google",
     "name": "Gemini",
     "title": "Google Gemini API: Neon, Hydrogen и Flash — сравнение",
     "description": "Как выбрать Gemini через API для таблиц и стенограмм, сверить ID модели, отличить текстовый выход от синтеза речи и рассчитать стоимость токенов.",
@@ -31,6 +34,7 @@
   },
   {
     "id": "gpt",
+    "developer": "OpenAI",
     "name": "GPT",
     "title": "OpenAI API и модели GPT: Astra, Sol и Luna для разработки",
     "description": "Подбор GPT для расчётов, программирования и извлечения данных. Примеры вызова, цены за миллион токенов и разница между ChatGPT и OpenAI API.",
@@ -41,6 +45,7 @@
   },
   {
     "id": "qwen",
+    "developer": "Alibaba",
     "name": "Qwen",
     "title": "Qwen API: Qwen4 Max или 3.8 Flash для обработки данных",
     "description": "Сравните API моделей Alibaba Qwen по цене входа, ответа и кэша. Практические примеры разбора единиц измерения и применения исключений в правилах.",
@@ -51,6 +56,7 @@
   },
   {
     "id": "kimi",
+    "developer": "Moonshot AI",
     "name": "Kimi",
     "title": "Kimi API: сравнение K3.2 Flash, K3.1 Pro и K3",
     "description": "Как выбрать Kimi через API для потока событий, ревью и работы с источниками. Сравните стоимость, лимиты ответа и примеры запросов трёх версий.",
@@ -61,6 +67,7 @@
   },
   {
     "id": "glm",
+    "developer": "Z.ai",
     "name": "GLM",
     "title": "GLM API от Z.ai: GLM-5.4 и 5.3 Flash — цены и тесты",
     "description": "Выбор GLM для проверки полей и написания функций. Сравните версии API по лимитам, цене повторных запросов и результатам тестов на граничных данных.",
@@ -69,6 +76,6 @@
     "advice": "Даже если описания соседствуют в документации Z.ai, платформа может выдавать разные имена и поддерживать разные возможности. Скопируйте точное имя из списка вашего ключа. Перед работой с репозиторием проверьте на копии проекта один вызов инструмента с чтением без записи.",
     "guide": "cline"
   },
-  { "id": "grok", "name": "Grok" },
-  { "id": "minimax", "name": "MiniMax" }
+  { "id": "grok", "developer": "xAI", "name": "Grok" },
+  { "id": "minimax", "developer": "MiniMax", "name": "MiniMax" }
 ]

@@ -24,7 +24,14 @@ import { expect, it } from 'vitest'
 import ru from '@/i18n/locales/ru.json'
 
 import { models } from '../catalog'
-import { FamilyComparison, ModelArticle, RequestNotice } from '../directory'
+import guides from '../content/ru/guides.json'
+import {
+  FamilyComparison,
+  FamilyLinks,
+  ModelArticle,
+  RequestNotice,
+} from '../directory'
+import { Guide } from '../guides'
 import { About } from '../layout'
 import { HubRequestNotice } from '../request-notice'
 
@@ -66,6 +73,11 @@ it('compares the same input and output counts and links each row to its own card
     'href',
     `/models/${example.id}/`
   )
+  for (const item of [example, models[1]]) {
+    expect(
+      screen.getByRole('link', { name: `Calculator: ${item.name}` })
+    ).toHaveAttribute('href', `/calculator/#${item.id}`)
+  }
 })
 
 it('warns about user responsibility before signup and the example request', () => {
@@ -115,4 +127,21 @@ it('distinguishes a preview requirement from verified handling and external rete
   rerender(<About site={{ ...site, gateway }} />)
   expect(screen.getByText(/Мы не сохраняем их содержимое/)).toBeVisible()
   expect(screen.getByText(/правила доступа и хранения/)).toBeVisible()
+})
+
+it('links developers and the Claude Code guide to the matching family without duplicating single-version pages', () => {
+  const guide = guides.find((g) => g.id === 'claude-code')
+  if (!guide) throw new Error('Missing Claude Code guide')
+  const { rerender } = render(<FamilyLinks developers />)
+  expect(
+    screen.getByRole('link', { name: 'Anthropic · Claude' })
+  ).toHaveAttribute('href', '/models/claude/')
+  expect(screen.getByRole('link', { name: 'xAI · Grok' })).toHaveAttribute(
+    'href',
+    '/models/grok-4.7/'
+  )
+  rerender(<Guide guide={guide} />)
+  expect(
+    screen.getByRole('link', { name: /Как выбрать версию Claude/ })
+  ).toHaveAttribute('href', '/models/claude/')
 })

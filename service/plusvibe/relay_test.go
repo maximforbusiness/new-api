@@ -40,7 +40,7 @@ type transport func(*http.Request) (*http.Response, error)
 func (f transport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func samplePolicy() policy {
-	return policy{"trial-a", rates{500, 2000, 50, 500}, 3500, common.GetPointer(500), 10, 4, 128, 1, 1}
+	return policy{"trial-a", rates{500, 2000, 50, 500}, 3500, common.GetPointer(500), 10, 4, 128, 1, 1, nil, nil, Model}
 }
 
 func TestAccountPricing(t *testing.T) {
@@ -54,7 +54,7 @@ func TestAccountPricing(t *testing.T) {
 		assert.Error(t, err, replace[1])
 	}
 	for _, raw := range []string{`{}`, `{"prompt_tokens":1,"completion_tokens":-1,"total_tokens":0}`, `{"prompt_tokens":1,"completion_tokens":2,"total_tokens":2}`, `{"prompt_tokens":18446744073709551615,"completion_tokens":1,"total_tokens":0}`, `{"prompt_tokens":2,"completion_tokens":129,"total_tokens":131}`, `{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3,"prompt_tokens_details":{"cached_tokens":3}}`} {
-		_, err := measure(ojson.Parse(raw), false, 128)
+		_, err := measure(ojson.Parse(raw), false, 128, contextLimit)
 		assert.Error(t, err, raw)
 	}
 }
@@ -88,7 +88,12 @@ func TestPrivateRelay(t *testing.T) {
 	var rid string
 	var historyMismatch bool
 	code, reply, price := 200, chatBody, pricing
-	r := &Relay{config: samplePolicy(), key: "synthetic-supplier-key"}
+	r := &Relay{path: filepath.Join(t.TempDir(), "policy"), key: "synthetic-supplier-key"}
+	config := samplePolicy()
+	config.Name = ""
+	rawPolicy, err := common.Marshal(config)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(r.path, rawPolicy, 0600))
 	r.client = &http.Client{Transport: transport(func(req *http.Request) (*http.Response, error) {
 		assert.Equal(t, "https://plusvibeapi.ru", req.URL.Scheme+"://"+req.URL.Host)
 		if req.URL.Path != "/v1/generations" {
@@ -147,13 +152,17 @@ func TestPrivateRelay(t *testing.T) {
 	engine := gin.New()
 	engine.Use(middleware.RequestId())
 	r.Mount(engine)
+	client, expected := "privateclient", ""
 	send := func(payload, id string) *httptest.ResponseRecorder {
 		path := "/v1/chat/completions"
 		if strings.Contains(payload, `"input"`) {
 			path = "/v1/responses"
 		}
 		req := httptest.NewRequest("POST", path, strings.NewReader(payload))
-		req.Header.Set("Authorization", "Bearer sk-privateclient")
+		req.Header.Set("Authorization", "Bearer sk-"+client)
+		if expected != "" {
+			req.Header.Set("X-Hub-Tariff", expected)
+		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Forwarded-For", "192.0.2.1")
 		req.Header.Set("Idempotency-Key", id)
@@ -215,7 +224,7 @@ func TestPrivateRelay(t *testing.T) {
 		w := send(tc.payload, id)
 		require.Equal(t, 200, w.Code, w.Body.String())
 		assert.Equal(t, reply, w.Body.String())
-		assert.Equal(t, "trial-a", w.Header().Get("X-Hub-Tariff"))
+		assert.True(t, strings.HasPrefix(w.Header().Get("X-Hub-Tariff"), "trial-a-"))
 		var h model.HubCharge
 		require.NoError(t, db.Where("id = ?", w.Header().Get("X-Hub-Operation")).First(&h).Error)
 		assert.Equal(t, tc.want, h.Charge)
@@ -260,6 +269,83 @@ func TestPrivateRelay(t *testing.T) {
 	require.NoError(t, err)
 	assert.NotContains(t, string(raw), "fixture-")
 	assert.NotContains(t, string(raw), "privateclient")
+
+	// Re-read the persisted usage after a price change, without ever replaying the POST.
+	staged, err := model.PendingHubCharges("", time.Now().Unix(), true)
+	require.NoError(t, err)
+	require.Len(t, staged, 1)
+	disputed := staged[0]
+	assert.False(t, r.reconcile(t.Context(), disputed))
+	historyMismatch = false
+	require.NoError(t, db.Create(&model.User{Username: "another", AffCode: "another", Quota: 20 * units, Group: "default"}).Error)
+	second := model.Token{UserId: 2, Key: "otherbuyer", RemainQuota: 20 * units, ModelLimitsEnabled: true, ModelLimits: Model}
+	require.NoError(t, db.Create(&second).Error)
+	sibling := model.Token{UserId: 1, Key: "sibling", RemainQuota: 20 * units, ModelLimitsEnabled: true, ModelLimits: Model}
+	require.NoError(t, db.Create(&sibling).Error)
+	config.Customers = []customer{{1, 1}, {2, second.Id}, {1, sibling.Id}}
+	config.UserID, config.TokenID = 0, 0
+	config.Retail.Input = 510
+	rawPolicy, err = common.Marshal(config)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(r.path, rawPolicy, 0600))
+	expected = r.current.Load().Policies[Model].Version
+	require.NoError(t, r.refresh(t.Context()))
+	assert.Equal(t, 409, send(chat, uuid.NewString()).Code)
+	expected = r.current.Load().Policies[Model].Version
+	receipt := func(key string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("GET", "/v1/hub/operations/"+disputed.ID, nil)
+		req.Header.Set("Authorization", "Bearer sk-"+key)
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+		return w
+	}
+	assert.Equal(t, 404, receipt("otherbuyer").Code)
+	assert.Equal(t, 404, receipt("sibling").Code)
+	assert.Contains(t, receipt("privateclient").Body.String(), `"state":"held"`)
+	require.True(t, r.reconcile(t.Context(), disputed))
+	assert.False(t, r.reconcile(t.Context(), disputed))
+	got := receipt("privateclient")
+	require.Equal(t, 200, got.Code)
+	assert.Contains(t, got.Body.String(), `"charged_rub":"0.00010000"`)
+	assert.NotContains(t, got.Body.String(), rid)
+	assert.NotContains(t, got.Body.String(), "garnet")
+	assert.Equal(t, 8, calls)
+	client = "otherbuyer"
+	r.monitor = true
+	assert.Equal(t, 503, send(chat, id).Code)
+	r.monitor = false
+	w = send(chat, id) // same client nonce, independent account and daily budget
+	require.Equal(t, 200, w.Code, w.Body.String())
+	assert.Equal(t, 9, calls)
+	another, err := model.HubReceipt(2, second.Id, w.Header().Get("X-Hub-Operation"))
+	require.NoError(t, err)
+	assert.Equal(t, 10160, another.Charge)
+	assert.NotContains(t, another.Quote, "customers")
+	require.NoError(t, db.First(&user, 1).Error)
+	assert.Equal(t, 46400, user.UsedQuota)
+	var unknown model.HubCharge
+	require.NoError(t, db.Where("state = ? AND provider_id IS NULL", "held").Take(&unknown).Error)
+	control := func(path, confirm string) int {
+		req := httptest.NewRequest("POST", path, nil)
+		req.Header.Set("X-Hub-Confirm", confirm)
+		w := httptest.NewRecorder()
+		r.control(w, req)
+		return w.Code
+	}
+	path := "/waive?id=" + unknown.ID
+	confirm := "/waive:" + unknown.ID
+	assert.Equal(t, 403, control(path, ""))
+	assert.Equal(t, 409, control(path, confirm))
+	require.NoError(t, db.Model(&unknown).Update("created_at", time.Now().Add(-time.Hour).Unix()).Error)
+	assert.Equal(t, 409, control(path, confirm))
+	assert.Equal(t, 204, control("/pause", "/pause"))
+	assert.Equal(t, 204, control(path, confirm))
+	assert.Equal(t, 409, control(path, confirm))
+	assert.Equal(t, 204, control("/reload", "/reload"))
+	assert.Equal(t, 503, send(chat, uuid.NewString()).Code)
+	assert.Equal(t, 204, control("/resume", "/resume"))
+	assert.Equal(t, 9, calls)
+
 }
 
 func TestStartRequiresPrivateCredentialsAndRUB(t *testing.T) {
@@ -268,7 +354,9 @@ func TestStartRequiresPrivateCredentialsAndRUB(t *testing.T) {
 	t.Setenv("CREDENTIALS_DIRECTORY", dir)
 	t.Setenv("BATCH_UPDATE_ENABLED", "false")
 	p := filepath.Join(dir, "policy")
-	b, err := common.Marshal(samplePolicy())
+	config := samplePolicy()
+	config.Name = ""
+	b, err := common.Marshal(config)
 	require.NoError(t, err)
 	require.NoError(t, os.WriteFile(p, b, 0600))
 	oldPrivacy, oldRedis, oldRegister, oldRate := common.HubRelayPrivacy, common.RedisEnabled, common.RegisterEnabled, common.QuotaPerUnit
@@ -307,6 +395,19 @@ func TestStartRequiresPrivateCredentialsAndRUB(t *testing.T) {
 	r, err := Start(ctx, p)
 	require.NoError(t, err)
 	assert.False(t, r.active(r.current.Load()))
+	assert.True(t, r.monitor)
+	t.Setenv("HUB_PLUSVIBE_MODE", "live")
+	t.Setenv("HUB_PLUSVIBE_CONTROL_DIR", "")
+	_, err = Start(ctx, p)
+	require.ErrorContains(t, err, "control")
+	t.Setenv("HUB_PLUSVIBE_CONTROL_DIR", dir)
+	require.NoError(t, os.Chmod(dir, 0755))
+	_, err = Start(ctx, p)
+	require.ErrorContains(t, err, "private control")
+	require.NoError(t, os.Chmod(dir, 0700))
+	r, err = Start(ctx, p)
+	require.NoError(t, err)
+	assert.True(t, r.paused.Load())
 }
 
 func TestPublicModelInResponses(t *testing.T) {
@@ -323,7 +424,7 @@ func TestPublicModelInResponses(t *testing.T) {
 			res.Header.Set("Content-Type", "text/event-stream")
 		}
 		w := httptest.NewRecorder()
-		_, final, err := readResult(res, w, tc.stream, tc.responses, 128, "synthetic-supplier-key")
+		_, final, err := readResult(res, w, tc.stream, tc.responses, 128, "synthetic-supplier-key", lanes[Model])
 		require.NoError(t, err)
 		data := w.Body.String() + string(final)
 		assert.Contains(t, data, `"model":"`+Model+`"`)
@@ -332,4 +433,37 @@ func TestPublicModelInResponses(t *testing.T) {
 			assert.Contains(t, data, `"content":"`+pin+`"`)
 		}
 	}
+}
+
+func TestMonitorRoutes(t *testing.T) {
+	config := samplePolicy()
+	config.Name = ""
+	config.PerCall = 8
+	config.Offers = []offer{{Model, config.Retail}, {flash1017, config.Retail}, {pro0813, config.Retail}}
+	config.Retail = rates{}
+	r := &Relay{monitor: true, path: filepath.Join(t.TempDir(), "policy")}
+	raw, err := common.Marshal(config)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(r.path, raw, 0600))
+	pro := strings.ReplaceAll(variant, Model, "deepseek/"+pro0813)
+	data := strings.TrimSuffix(pricing, "]}") + `,{"model":"` + flash1017 + `","variants":[` + strings.ReplaceAll(variant, Model, flash1017) + `]},{"model":"` + pro0813 + `","variants":[` + pro + `]}]}`
+	r.client = &http.Client{Transport: transport(func(req *http.Request) (*http.Response, error) {
+		assert.Equal(t, "GET", req.Method)
+		assert.Empty(t, req.Header.Get("Authorization"))
+		assert.Equal(t, "/v1/pricing", req.URL.Path)
+		return &http.Response{StatusCode: 200, Header: http.Header{"Date": {time.Now().UTC().Format(http.TimeFormat)}}, Body: io.NopCloser(strings.NewReader(data))}, nil
+	})}
+	require.NoError(t, r.refresh(t.Context()))
+	b := r.current.Load()
+	require.Len(t, b.Quotes, 3)
+	assert.Equal(t, "deepseek/"+pro0813+":garnet", b.Quotes[pro0813].Route)
+	data = strings.Replace(data, "deepseek/"+pro0813+":garnet", pro0813+":garnet", 1)
+	require.NoError(t, r.refresh(t.Context()))
+	assert.NotContains(t, r.current.Load().Quotes, pro0813)
+	r.monitor = false
+	require.NoError(t, r.refresh(t.Context()))
+	assert.Len(t, r.current.Load().Quotes, 1)
+	u, err := measure(ojson.Parse(`{"prompt_tokens":1000000,"completion_tokens":1,"total_tokens":1000001}`), false, 128, 1048576)
+	require.NoError(t, err)
+	assert.Equal(t, 1000000, u.Input)
 }

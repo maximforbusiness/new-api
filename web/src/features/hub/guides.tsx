@@ -18,7 +18,8 @@ For commercial licensing, please contact support@quantumnous.com
 */
 import { useTranslation } from 'react-i18next'
 
-import { models, reviewed } from './catalog'
+import { modelPath, models, reviewed } from './catalog'
+import families from './content/ru/families.json'
 import type guides from './content/ru/guides.json'
 import type media from './content/ru/media.json'
 import text from './content/ru/site.json'
@@ -50,6 +51,8 @@ const issuers = [
 ]
 export function Guide({ guide: g }: { guide: (typeof guides)[number] }) {
   const { t } = useTranslation()
+  const examples = models.filter((m) => m.id === g.model)
+  const family = families.find((f) => f.id === examples[0]?.family)
   return (
     <>
       <RequestNotice />
@@ -88,7 +91,14 @@ export function Guide({ guide: g }: { guide: (typeof guides)[number] }) {
         </div>
         <aside>
           <h2>{t('Example')}</h2>
-          <Directory items={models.filter((m) => m.id === g.model)} />
+          <Directory items={examples} />
+          {family?.title && (
+            <p>
+              <a href={modelPath(family)}>
+                {text.version} {family.name} →
+              </a>
+            </p>
+          )}
           <Reference />
           <a className='action' href={`/calculator/#${g.model}`}>
             {t('Compare costs')} →

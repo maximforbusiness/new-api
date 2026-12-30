@@ -76,7 +76,8 @@ export default function pages(site: Publication): Page[] {
       path: '/models/',
       body: (
         <>
-          <FamilyLinks />
+          <h2>{text.developers}</h2>
+          <FamilyLinks developers />
           <div id='search' />
           <Reference />
           <Directory items={models} />
@@ -135,6 +136,10 @@ export default function pages(site: Publication): Page[] {
       body: (
         <>
           <Reference />
+          <p>
+            {text.developer}:{' '}
+            <a href={`/models/#developer-${f.id}`}>{f.developer}</a>
+          </p>
           <Directory items={versions} />
           <FamilyComparison items={versions} />
           <section className='section article'>

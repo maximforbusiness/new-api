@@ -6,6 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"slices"
 	"strings"
 
 	"github.com/MoeForge/moego/ojson"
@@ -27,29 +29,89 @@ func (r *Relay) Mount(engine *gin.Engine) {
 		auth := strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer ")
 		if c.Request.URL.RawQuery != "" || len(c.Request.Header.Values("Authorization")) != 1 || auth == c.GetHeader("Authorization") ||
 			strings.TrimSpace(auth) == "" || auth == "midjourney-proxy" || strings.Contains(strings.TrimPrefix(auth, "sk-"), "-") ||
-			c.GetHeader("Sec-WebSocket-Protocol") != "" || c.GetHeader("X-Api-Key") != "" || c.GetHeader("X-Goog-Api-Key") != "" || c.GetHeader("Mj-Api-Secret") != "" {
+			len(c.Request.Header.Values("Sec-WebSocket-Protocol")) != 0 || c.GetHeader("X-Api-Key") != "" || c.GetHeader("X-Goog-Api-Key") != "" || c.GetHeader("Mj-Api-Secret") != "" {
 			c.AbortWithStatus(401)
 		}
 	}, middleware.SystemPerformanceCheck(), middleware.TokenAuth(), r.authorize)
 	api.GET("/models", func(c *gin.Context) {
-		q := r.current.Load()
+		book := r.current.Load()
 		entries := []gin.H{}
-		if r.active(q) {
-			entries = append(entries, gin.H{"object": "model", "id": Model, "owned_by": "api-hub", "tariff": q.Policy.Version, "kopecks_per_million": q.Policy.Retail, "max_output": q.Policy.MaxOutput})
+		if r.active(book) {
+			for _, name := range slices.Sorted(maps.Keys(book.Quotes)) {
+				q := book.Quotes[name]
+				if !book.allowed(c, name) {
+					continue
+				}
+				entries = append(entries, gin.H{"object": "model", "id": name, "owned_by": "api-hub", "tariff": q.Policy.Version, "kopecks_per_million": q.Policy.Retail, "max_output": q.Policy.MaxOutput, "read_only": r.monitor})
+			}
 		}
 		c.JSON(200, gin.H{"object": "list", "data": entries})
 	})
+	api.GET("/hub/operations/:id", r.receipt)
 	api.Use(middleware.ModelRequestRateLimit(), middleware.BodyStorageCleanup(), middleware.StatsMiddleware(), middleware.HubTextRequest)
 	api.POST("/chat/completions", r.handle)
 	api.POST("/responses", r.handle)
 }
 
-func (r *Relay) authorize(c *gin.Context) {
+func (b *priceBook) allowed(c *gin.Context, name string) bool {
 	limits, _ := common.GetContextKeyType[map[string]bool](c, constant.ContextKeyTokenModelLimit)
-	if c.GetInt("id") != r.config.UserID || c.GetInt("token_id") != r.config.TokenID || c.GetBool("token_unlimited_quota") ||
-		c.GetString("group") != "default" || !c.GetBool("token_model_limit_enabled") || !limits[Model] {
+	return b != nil && c.GetInt("id") > 0 && b.Buyers[c.GetInt("token_id")] == c.GetInt("id") && limits[name] && b.Policies[name].Name != ""
+}
+
+func (r *Relay) authorize(c *gin.Context) {
+	if c.GetBool("token_unlimited_quota") || c.GetString("group") != "default" || common.GetContextKeyString(c, constant.ContextKeyUsingGroup) != "default" || !c.GetBool("token_model_limit_enabled") {
 		c.AbortWithStatus(403)
+		return
 	}
+	// Receipts are scoped to both IDs in SQL even when pricing is offline.
+	if c.FullPath() == "/v1/hub/operations/:id" {
+		b, err := loadPolicy(r.path)
+		if err != nil || b.Buyers[c.GetInt("token_id")] != c.GetInt("id") {
+			c.AbortWithStatus(403)
+		}
+		return
+	}
+	b := r.current.Load()
+	if b == nil {
+		reject(c, 503, "route unavailable")
+		return
+	}
+	for name := range b.Policies {
+		if b.allowed(c, name) {
+			return
+		}
+	}
+	c.AbortWithStatus(403)
+}
+
+func (r *Relay) receipt(c *gin.Context) {
+	if !operationID.MatchString(c.Param("id")) {
+		c.AbortWithStatus(404)
+		return
+	}
+	h, err := model.HubReceipt(c.GetInt("id"), c.GetInt("token_id"), c.Param("id"))
+	if err != nil {
+		c.AbortWithStatus(404)
+		return
+	}
+	var q quote
+	var u usage
+	if common.UnmarshalJsonStr(h.Quote, &q) != nil {
+		c.AbortWithStatus(503)
+		return
+	}
+	if q.Policy.Name == "" {
+		q.Policy.Name = Model
+	}
+	if h.State == "settled" && common.UnmarshalJsonStr(h.Usage, &u) != nil {
+		c.AbortWithStatus(503)
+		return
+	}
+	held := 0
+	if h.State == "held" {
+		held = h.Reserved
+	}
+	c.JSON(200, gin.H{"id": h.ID, "state": h.State, "model": q.Policy.Name, "tariff": q.Policy.Version, "usage": u, "held_rub": decimal.New(int64(held), -8).StringFixed(8), "charged_rub": decimal.New(int64(h.Charge), -8).StringFixed(8)})
 }
 
 func reject(c *gin.Context, status int, message string) {
@@ -69,14 +131,14 @@ func (q *quote) envelope(c *gin.Context, responses bool) ([]byte, bool, int, err
 		return nil, false, 0, invalidResult
 	}
 	var name string
-	if common.Unmarshal(raw["model"], &name) != nil || name != Model {
+	if common.Unmarshal(raw["model"], &name) != nil || name != q.Policy.Name {
 		return nil, false, 0, invalidResult
 	}
 	var stream bool
 	if raw["stream"] != nil && common.Unmarshal(raw["stream"], &stream) != nil {
 		return nil, false, 0, invalidResult
 	}
-	body := map[string]any{"model": pin, "store": false, "stream": stream, "max_price": map[string]common.RawMessage{
+	body := map[string]any{"model": q.Route, "store": false, "stream": stream, "max_price": map[string]common.RawMessage{
 		"input":  common.RawMessage(decimal.New(int64(q.Buy.Input), -2).String()),
 		"output": common.RawMessage(decimal.New(int64(q.Buy.Output), -2).String()),
 	}}
@@ -111,9 +173,29 @@ func (q *quote) envelope(c *gin.Context, responses bool) ([]byte, bool, int, err
 }
 
 func (r *Relay) handle(c *gin.Context) {
-	q := r.current.Load()
-	if !r.active(q) {
+	book := r.current.Load()
+	if r.monitor || !r.active(book) {
 		reject(c, 503, "route unavailable")
+		return
+	}
+	var request struct {
+		Model string `json:"model"`
+	}
+	if common.UnmarshalBodyReusable(c, &request) != nil || !book.allowed(c, request.Model) {
+		reject(c, 403, "model unavailable")
+		return
+	}
+	offer := book.Quotes[request.Model]
+	if offer == nil {
+		reject(c, 503, "route unavailable")
+		return
+	}
+	q := *offer
+	q.Policy.UserID = c.GetInt("id")
+	q.Policy.TokenID = c.GetInt("token_id")
+	lane := lanes[q.Policy.Name]
+	if expected := c.Request.Header.Values("X-Hub-Tariff"); len(expected) > 1 || len(expected) == 1 && expected[0] != q.Policy.Version {
+		reject(c, 409, "tariff changed")
 		return
 	}
 	nonce, err := uuid.Parse(c.GetHeader("Idempotency-Key"))
@@ -124,19 +206,20 @@ func (r *Relay) handle(c *gin.Context) {
 	id := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%d:%s", q.Policy.UserID, nonce))))
 	responses := c.Request.URL.Path == "/v1/responses"
 	data, stream, limit, err := q.envelope(c, responses)
-	if err != nil {
-		reject(c, 400, "invalid model or output limit")
+	if err != nil || len(data) > 4<<20 {
+		reject(c, 400, "invalid model or output limit or request size")
 		return
 	}
 	// The declared context window is a safe upper bound even for cache writes.
 	// Do not use a local prompt estimate as a financial guarantee.
 	p := q.Policy.Retail
-	worst := usage{Input: contextLimit, Output: limit}.amount(rates{Input: max(p.Input, p.Read, p.Write), Output: p.Output})
+	worst := usage{Input: lane.Context, Output: limit}.amount(rates{Input: max(p.Input, p.Read, p.Write), Output: p.Output})
 	reserved, err := common.QuotaFromDecimalStrict(worst)
 	if err != nil || reserved > q.Policy.PerCall*units {
 		reject(c, 402, "request budget exceeded")
 		return
 	}
+	q.Stream = stream
 	snapshot, err := common.Marshal(q)
 	if err != nil {
 		reject(c, 503, "no quote")
@@ -149,6 +232,7 @@ func (r *Relay) handle(c *gin.Context) {
 		case errors.Is(err, model.ErrHubBudget):
 			reject(c, 402, "insufficient available funds or daily limit")
 		case errors.Is(err, model.ErrHubDuplicate):
+			c.Header("X-Hub-Operation", id)
 			reject(c, 409, "operation already received; response not stored")
 		default:
 			reject(c, 503, "wallet unavailable")
@@ -157,7 +241,7 @@ func (r *Relay) handle(c *gin.Context) {
 	}
 	c.Header("X-Hub-Tariff", q.Policy.Version)
 	c.Header("X-Hub-Operation", id)
-	if !r.active(q) || c.Request.Context().Err() != nil {
+	if !r.active(book) || c.Request.Context().Err() != nil {
 		release(c, id, 503)
 		return
 	}
@@ -179,7 +263,7 @@ func (r *Relay) handle(c *gin.Context) {
 			for _, field := range []string{"error.type", "error.code"} {
 				switch ojson.GetBytes(raw, field).Str {
 				case "price_bound_no_lane", "price_ceiling_no_lane":
-					r.current.CompareAndSwap(q, nil)
+					r.current.CompareAndSwap(book, nil)
 					release(c, id, 422)
 					return
 				}
@@ -191,28 +275,17 @@ func (r *Relay) handle(c *gin.Context) {
 		reject(c, 502, "purchase reference unavailable; check settlement")
 		return
 	}
-	u, final, err := readResult(res, c.Writer, stream, responses, limit, r.key)
+	u, final, err := readResult(res, c.Writer, stream, responses, limit, r.key, lane)
 	if err != nil {
 		reject(c, 502, "incomplete result; check settlement")
 		return
 	}
-	charge, clamp := common.QuotaFromDecimalChecked(u.amount(p))
-	cost, costClamp := common.QuotaFromDecimalChecked(u.amount(q.Buy))
 	encoded, err := common.Marshal(u)
-	if clamp != nil || costClamp != nil || charge <= 0 || err != nil || !r.confirmed(rid, u, cost) ||
-		model.SettleHubCharge(id, charge, cost, string(encoded)) != nil {
-		r.current.CompareAndSwap(q, nil)
+	if err != nil || model.StageHubUsage(id, rid, string(encoded)) != nil || !r.finish(context.Background(), c, id, rid, q, u, string(encoded)) {
+		r.current.CompareAndSwap(book, nil)
 		reject(c, 503, "settlement pending")
 		return
 	}
-	other := model.NewLogOther()
-	other.SetPublic("tariff", q.Policy.Version)
-	other.SetPublic("cache_tokens", u.Read)
-	other.SetPublic("cache_write_tokens", u.Write)
-	other.SetPublic("operation", id)
-	other.SetPublic("kopecks_per_million", p)
-	other.SetAdmin("confirmed_cost_quota", cost)
-	model.RecordConsumeLog(c, hold.UserID, model.RecordConsumeLogParams{TokenId: hold.TokenID, Group: "default", ModelName: Model, PromptTokens: u.Input + u.Read + u.Write, CompletionTokens: u.Output, Quota: charge, IsStream: stream, Other: other})
 	if stream {
 		c.Data(200, "text/event-stream", final)
 	} else {
