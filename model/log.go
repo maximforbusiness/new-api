@@ -288,7 +288,10 @@ func RecordErrorLog(c *gin.Context, userId int, channelId int, modelName string,
 	logger.LogInfo(c, common.LogText("record error log: userId=%d, channelId=%d, modelName=%s, tokenName=%s, content=%s", userId, channelId, modelName, tokenName, common.LocalLogPreview(content)))
 	username := c.GetString("username")
 	requestId := c.GetString(common.RequestIdKey)
-	upstreamRequestId := c.GetString(common.UpstreamRequestIdKey)
+	var upstreamRequestId string
+	if !common.HubRelayPrivacy {
+		upstreamRequestId = c.GetString(common.UpstreamRequestIdKey)
+	}
 	otherStr := other.JSONString()
 	// 判断是否需要记录 IP
 	needRecordIp := false
@@ -351,10 +354,15 @@ func RecordConsumeLog(c *gin.Context, userId int, params RecordConsumeLogParams)
 	if !common.LogConsumeEnabled {
 		return
 	}
-	logger.LogInfo(c, common.LogText("record consume log: userId=%d, params=%s", userId, common.GetJsonString(params)))
+	if !common.HubRelayPrivacy {
+		logger.LogInfo(c, common.LogText("record consume log: userId=%d, params=%s", userId, common.GetJsonString(params)))
+	}
 	username := c.GetString("username")
 	requestId := c.GetString(common.RequestIdKey)
-	upstreamRequestId := c.GetString(common.UpstreamRequestIdKey)
+	var upstreamRequestId string
+	if !common.HubRelayPrivacy {
+		upstreamRequestId = c.GetString(common.UpstreamRequestIdKey)
+	}
 	createdAt := common.GetTimestamp()
 	other := params.Other
 	content := other.setContent(params.Content)

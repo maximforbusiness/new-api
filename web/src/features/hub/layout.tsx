@@ -27,6 +27,7 @@ import {
   GuideLinks,
   Mark,
   Reference,
+  RequestNotice,
 } from './directory'
 import type { Page, Publication } from './pages'
 import { trail } from './trail'
@@ -186,6 +187,7 @@ export function Layout({
                 {label}
               </a>
             ))}
+            <a href='/about/#requests'>{text.requestRules.title}</a>
             <a href='/source.tar.gz'>{t('Source code')}</a>
           </div>
           <p>
@@ -230,6 +232,7 @@ export function HomeBody({ site }: { site: Publication }) {
       {site.gateway && (
         <section className='section'>
           <h2>{text.configured}</h2>
+          <RequestNotice />
           <p>{text.liveNote}</p>
           <div className='row families'>
             {site.gateway.approved.map((id) => (
@@ -270,8 +273,27 @@ export function HomeBody({ site }: { site: Publication }) {
 export function About({ site }: { site: Publication }) {
   const { t } = useTranslation()
   const owner = site.owner
+  const rules = text.requestRules
   return (
     <div className='article'>
+      <h2 id='requests'>{rules.title}</h2>
+      <p>
+        <strong>{rules.ban}</strong> {rules.risk}
+      </p>
+      <p>{rules.check}</p>
+      <p>{rules.example}</p>
+      <p>
+        {site.gateway?.contentHandlingVerified === true
+          ? rules.verified
+          : rules.local}
+      </p>
+      <p>
+        {rules.recipients} {rules.external}{' '}
+        <a href='https://plusvibeapi.ru/legal/privacy'>
+          {text.privacy} · PlusVibeAPI ↗
+        </a>
+      </p>
+      <p>{rules.help}</p>
       <h2>{text.method}</h2>
       <p>{text.editorial}</p>
       <p>{text.formula}</p>

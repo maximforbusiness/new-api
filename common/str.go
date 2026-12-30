@@ -16,10 +16,19 @@ import (
 
 const LocalLogContentLimit = 2048
 
+// RelayLogDetail drops a whole untrusted diagnostic. Never try to identify
+// personal data in it, and never use the result to modify a client response.
+func RelayLogDetail(detail string) string {
+	if HubRelayPrivacy {
+		return "[omitted]"
+	}
+	return detail
+}
+
 // LocalLogPreview limits log-only content unless debug logging is enabled.
 func LocalLogPreview(content string) string {
-	if DebugEnabled || len(content) <= LocalLogContentLimit {
-		return content
+	if HubRelayPrivacy || DebugEnabled || len(content) <= LocalLogContentLimit {
+		return RelayLogDetail(content)
 	}
 	return fmt.Sprintf("%s... [truncated, original_length=%d, limit=%d]", content[:LocalLogContentLimit], len(content), LocalLogContentLimit)
 }

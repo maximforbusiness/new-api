@@ -133,7 +133,14 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 	// before it is parsed. A Realtime session runs its instances on its
 	// events instead.
 	var ingressSteps []relaycommon.RequestPluginStep
-	if relayFormat == types.RelayFormatOpenAIRealtime {
+	if common.HubRelayPrivacy {
+		// Never hand a request to a transform/report hook. Do not silently
+		// bypass an operator's required plugin, either.
+		if requestplugin.NewPlan() != nil {
+			newAPIError = types.NewErrorWithStatusCode(errors.New("request plugins incompatible with private text relay"), types.ErrorCodeInvalidRequest, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
+			return
+		}
+	} else if relayFormat == types.RelayFormatOpenAIRealtime {
 		requestplugin.StartRealtime(c)
 	} else if ingressSteps, ingressRecord, newAPIError = requestplugin.Ingress(c, relayFormat); newAPIError != nil {
 		// The request reached no channel; its error log shows what the
@@ -206,8 +213,12 @@ func Relay(c *gin.Context, relayFormat types.RelayFormat) {
 		relayInfo.RetryIndex = retryParam.GetRetry()
 		channel, channelErr := getChannel(c, relayInfo, retryParam)
 		if channelErr != nil {
-			logger.LogError(c, channelErr.Error())
+			logger.LogError(c, common.RelayLogDetail(channelErr.Error()))
 			newAPIError = channelErr
+			break
+		}
+		if common.HubRelayPrivacy && !middleware.HubTextChannelAllowed(c) {
+			newAPIError = types.NewErrorWithStatusCode(errors.New("channel incompatible with private text relay"), types.ErrorCodeInvalidRequest, http.StatusServiceUnavailable, types.ErrOptionWithSkipRetry())
 			break
 		}
 		service.AppendUsedChannel(c, channel.Id)
@@ -672,7 +683,7 @@ func executeTaskSubmissionWith(
 			var channelErr *types.NewAPIError
 			channel, channelErr = getChannel(c, relayInfo, retryParam)
 			if channelErr != nil {
-				logger.LogError(c, channelErr.Error())
+				logger.LogError(c, common.RelayLogDetail(channelErr.Error()))
 				taskErr = service.TaskErrorWrapperLocal(channelErr.Err, "get_channel_failed", channelErr.StatusCode)
 				break
 			}

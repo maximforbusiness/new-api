@@ -50,6 +50,14 @@ func ApplyUpstreamBodyMetadata(req *http.Request, body io.Reader) {
 }
 
 func SetupApiRequestHeader(info *common.RelayInfo, c *gin.Context, req *http.Header) {
+	if common2.HubRelayPrivacy && (info.RelayMode == constant.RelayModeChatCompletions || info.RelayMode == constant.RelayModeResponses) {
+		req.Set("Content-Type", "application/json")
+		req.Set("Accept", "application/json")
+		if info.IsStream {
+			req.Set("Accept", "text/event-stream")
+		}
+		return
+	}
 	if info.RelayMode == constant.RelayModeAudioTranscription || info.RelayMode == constant.RelayModeAudioTranslation {
 		// multipart/form-data
 	} else if info.RelayMode == constant.RelayModeRealtime {
@@ -576,7 +584,7 @@ func doRequest(c *gin.Context, req *http.Request, info *common.RelayInfo) (*http
 		if errors.As(err, &urlErr) && urlErr.Err != nil {
 			reason = fmt.Sprintf("%s %s: %v", urlErr.Op, req.URL.Host, urlErr.Err)
 		}
-		logger.LogError(c, common2.LogText("do request failed: %s", reason))
+		logger.LogError(c, common2.LogText("do request failed: %s", common2.RelayLogDetail(reason)))
 		return nil, types.NewError(err, types.ErrorCodeDoRequestFailed, types.ErrOptionWithHideErrMsg("upstream error: do request failed"))
 	}
 	if resp == nil {

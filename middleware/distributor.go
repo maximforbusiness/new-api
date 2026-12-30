@@ -132,7 +132,10 @@ func Distribute() func(c *gin.Context) {
 			}
 		}
 		common.SetContextKey(c, constant.ContextKeyRequestStartTime, time.Now())
-		SetupContextForSelectedChannel(c, channel, modelRequest.Model)
+		if setupErr := SetupContextForSelectedChannel(c, channel, modelRequest.Model); common.HubRelayPrivacy && (setupErr != nil || !HubTextChannelAllowed(c)) {
+			abortWithOpenAiMessage(c, http.StatusServiceUnavailable, "channel incompatible with private text relay")
+			return
+		}
 		c.Next()
 		if channel != nil && c.Writer != nil && c.Writer.Status() < http.StatusBadRequest {
 			service.RecordChannelAffinity(c, channel.Id)

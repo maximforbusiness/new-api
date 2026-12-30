@@ -17,8 +17,10 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 For commercial licensing, please contact support@quantumnous.com
 */
 import { ChevronDown, Globe, Plus } from 'lucide-react'
+import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
 
+import { ConfirmDialog } from '@/components/confirm-dialog'
 import { CopyButton } from '@/components/copy-button'
 import { LoadingState } from '@/components/loading-state'
 import { Button } from '@/components/ui/button'
@@ -37,6 +39,7 @@ import {
   PopoverTrigger,
 } from '@/components/ui/popover'
 import { useApiInfo } from '@/features/dashboard/hooks/use-status-data'
+import { HubRequestNotice } from '@/features/hub/request-notice'
 import { useStatus } from '@/hooks/use-status'
 
 import { useApiKeys } from './api-keys-provider'
@@ -45,6 +48,7 @@ export function ApiKeysPrimaryButtons() {
   const { t } = useTranslation()
   const { setOpen } = useApiKeys()
   const { status, loading } = useStatus()
+  const [showRules, setShowRules] = useState(false)
   const { items } = useApiInfo()
   const serverAddress =
     (typeof status?.server_address === 'string' &&
@@ -112,10 +116,27 @@ export function ApiKeysPrimaryButtons() {
           )}
         </PopoverContent>
       </Popover>
-      <Button size='sm' onClick={() => setOpen('create')}>
+      <Button
+        size='sm'
+        disabled={loading || !status}
+        onClick={() => {
+          if (status?.hub_relay_privacy === true) setShowRules(true)
+          else setOpen('create')
+        }}
+      >
         <Plus className='h-4 w-4' />
         {t('Create API Key')}
       </Button>
+      <ConfirmDialog
+        open={showRules}
+        onOpenChange={setShowRules}
+        title={t('Create API Key')}
+        desc={<HubRequestNotice />}
+        handleConfirm={() => {
+          setShowRules(false)
+          setOpen('create')
+        }}
+      />
     </div>
   )
 }

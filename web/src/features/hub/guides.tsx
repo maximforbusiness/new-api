@@ -27,6 +27,7 @@ import {
   GuideLinks,
   MediaLinks,
   Reference,
+  RequestNotice,
   Snippet,
 } from './directory'
 
@@ -51,6 +52,7 @@ export function Guide({ guide: g }: { guide: (typeof guides)[number] }) {
   const { t } = useTranslation()
   return (
     <>
+      <RequestNotice />
       <div className='split'>
         <div className='article'>
           {g.steps.map((step, i) => (
@@ -107,6 +109,7 @@ export function Guide({ guide: g }: { guide: (typeof guides)[number] }) {
 export function MediaArticle({ item: m }: { item: (typeof media)[number] }) {
   return (
     <>
+      <RequestNotice />
       <div className='article'>
         <h2>{text.mediaSetup}</h2>
         <p>{m.format}</p>

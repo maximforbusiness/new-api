@@ -109,6 +109,18 @@ for (const path of routes) {
     const body = JSON.parse(find('pre code').textContent)
     assert.equal(body.model.split(':')[0], path.split('/')[2])
   }
+  if (schema.some((node) => node['@type'] === 'TechArticle')) {
+    const notice = find('main [role="note"]')
+    assert(notice.querySelector('a[href="/about/#requests"]'), path)
+    const example = doc.querySelector('main pre')
+    if (example) {
+      assert(
+        notice.compareDocumentPosition(example) &
+          dom.window.Node.DOCUMENT_POSITION_FOLLOWING,
+        path
+      )
+    }
+  }
   if (live) assert(doc.querySelector('footer a[href^="mailto:"]'))
   else assert(!doc.querySelector('a[href$="/sign-up"],a[href$="/wallet"]'))
   if (path !== '/') {

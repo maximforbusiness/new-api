@@ -72,6 +72,10 @@ func AppendRelayLogAdminInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo,
 		return
 	}
 	other.SetAdmin("use_channel", ctx.GetStringSlice("use_channel"))
+	// Conversion diagnostics, plugin steps and retry codes may quote payloads.
+	if common.HubRelayPrivacy {
+		return
+	}
 	if relayInfo != nil {
 		if billingModel := relayInfo.GetBillingModelName(); billingModel != "" && billingModel != relayInfo.OriginModelName {
 			other.SetAdmin("billing_model", billingModel)
@@ -112,7 +116,7 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	other.SetPublic("model_price", modelPrice)
 	other.SetPublic("user_group_ratio", userGroupRatio)
 	other.SetPublic("frt", float64(relayInfo.FirstResponseTime.UnixMilli()-relayInfo.StartTime.UnixMilli()))
-	if relayInfo.ReasoningEffort != "" {
+	if !common.HubRelayPrivacy && relayInfo.ReasoningEffort != "" {
 		other.SetPublic("reasoning_effort", relayInfo.ReasoningEffort)
 	}
 	if relayInfo.IsModelMapped {
@@ -126,13 +130,15 @@ func GenerateTextOtherInfo(ctx *gin.Context, relayInfo *relaycommon.RelayInfo, m
 	}
 
 	AppendRelayLogAdminInfo(ctx, relayInfo, other)
-	AppendResponseModelLogInfo(relayInfo, other)
+	if !common.HubRelayPrivacy {
+		AppendResponseModelLogInfo(relayInfo, other)
+		appendParamOverrideInfo(relayInfo, other)
+		appendRequestPluginRecord(relayInfo, other)
+	}
 	appendRequestPath(ctx, relayInfo, other)
 	appendRequestConversionChain(relayInfo, other)
 	appendFinalRequestFormat(relayInfo, other)
 	appendBillingInfo(relayInfo, other)
-	appendParamOverrideInfo(relayInfo, other)
-	appendRequestPluginRecord(relayInfo, other)
 	appendStreamStatus(relayInfo, other)
 	return other
 }
@@ -188,11 +194,13 @@ func appendStreamStatus(relayInfo *relaycommon.RelayInfo, other *model.LogOther)
 	if outcome := ss.ResponseOutcome(); outcome != "" {
 		streamInfo["response_status"] = outcome
 	}
-	if ss.EndError != nil {
-		streamInfo["end_error"] = common.PublicError(ss.EndError).Error()
-	}
 	if ss.ErrorCount > 0 {
 		streamInfo["error_count"] = ss.ErrorCount
+	}
+	if !common.HubRelayPrivacy && ss.EndError != nil {
+		streamInfo["end_error"] = common.PublicError(ss.EndError).Error()
+	}
+	if !common.HubRelayPrivacy && ss.ErrorCount > 0 {
 		messages := make([]string, 0, len(ss.Errors))
 		for _, e := range ss.Errors {
 			messages = append(messages, common.PublicErrorText(e.Message))

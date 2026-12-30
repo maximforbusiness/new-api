@@ -64,6 +64,7 @@ export const releaseConfig = z
         origin,
         approved: z.array(z.string().regex(/^[a-z0-9][a-z0-9.-]+$/)).nonempty(),
         rightsAndDataApproved: z.literal(true),
+        contentHandlingVerified: z.literal(true),
         paymentsAndReceiptsTested: z.literal(true),
         registrationAndConsentTested: z.literal(true),
       })
@@ -111,10 +112,14 @@ export async function checkGateway(gateway, articles) {
     config.setup !== true ||
     typeof config.version !== 'string' ||
     !config.version.trim() ||
+    config.version.trim() === 'v0.0.0' ||
     config.self_use_mode_enabled !== false ||
     config.demo_site_enabled !== false
   ) {
     issues.push('Check setup, release version and operating mode')
+  }
+  if (config.hub_relay_privacy !== true) {
+    issues.push('API Hub relay privacy controls not enabled')
   }
   if (config.server_address !== api.origin || api.protocol !== 'https:') {
     issues.push('ServerAddress must match the HTTPS gateway')

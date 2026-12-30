@@ -53,10 +53,15 @@ func main() {
 		os.Exit(jsplugin.RunCLI(os.Args[2:], os.Stdout, os.Stderr))
 	}
 	startTime := time.Now()
-	kitutil.SetLogging(common.SysLog, func(message string) {
-		logger.LogError(nil, message)
+	// Converter diagnostics may contain raw tool arguments, even outside debug mode.
+	kitutil.SetLogging(func(message string) {
+		common.SysLog(common.RelayLogDetail(message))
+	}, func(message string) {
+		logger.LogError(nil, common.RelayLogDetail(message))
 	})
-	kitutil.SetSystemErrorLogging(common.SysError)
+	kitutil.SetSystemErrorLogging(func(message string) {
+		common.SysError(common.RelayLogDetail(message))
+	})
 
 	err := InitResources()
 	if err != nil {
@@ -65,7 +70,7 @@ func main() {
 	}
 
 	common.SysLog(common.LogText("New API %s started", common.Version))
-	if os.Getenv("GIN_MODE") != "debug" {
+	if common.HubRelayPrivacy || os.Getenv("GIN_MODE") != "debug" {
 		gin.SetMode(gin.ReleaseMode)
 	}
 	if common.DebugEnabled {
@@ -198,7 +203,7 @@ func main() {
 	}
 
 	host := os.Getenv("HOST")
-	if os.Getenv("ENABLE_PPROF") == "true" {
+	if !common.HubRelayPrivacy && os.Getenv("ENABLE_PPROF") == "true" {
 		gopool.Go(func() {
 			log.Println(http.ListenAndServe(net.JoinHostPort(host, "8005"), nil))
 		})
@@ -206,9 +211,10 @@ func main() {
 		common.SysLog(common.LogText("pprof enabled"))
 	}
 
-	err = common.StartPyroScope()
-	if err != nil {
-		common.SysError(common.LogText("start pyroscope error : %v", err))
+	if !common.HubRelayPrivacy {
+		if err := common.StartPyroScope(); err != nil {
+			common.SysError(common.LogText("start pyroscope error : %v", err))
+		}
 	}
 
 	// Initialize HTTP server
@@ -224,8 +230,10 @@ func main() {
 	server.Use(middleware.Version())
 	server.Use(middleware.I18n())
 	middleware.SetUpLogger(server)
-	InjectUmamiAnalytics()
-	InjectGoogleAnalytics()
+	if !common.HubRelayPrivacy {
+		InjectUmamiAnalytics()
+		InjectGoogleAnalytics()
+	}
 
 	// 设置路由
 	router.SetRouter(server, router.WebAssets{

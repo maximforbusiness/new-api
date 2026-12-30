@@ -12,6 +12,16 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// SetHubTextRouter exposes synchronous, stateless text calls (including SSE).
+// Responses goes directly to the text handler, never to a stored task.
+func SetHubTextRouter(router *gin.Engine) {
+	api := router.Group("/v1", middleware.CORS(), middleware.RouteTag("relay"), middleware.SystemPerformanceCheck(), middleware.TokenAuth())
+	api.GET("/models", func(c *gin.Context) { controller.ListModels(c, constant.ChannelTypeOpenAI) })
+	api.Use(middleware.ModelRequestRateLimit(), middleware.DecompressRequestMiddleware(), middleware.BodyStorageCleanup(), middleware.StatsMiddleware(), middleware.HubTextRequest, middleware.Distribute())
+	api.POST("/chat/completions", func(c *gin.Context) { controller.Relay(c, types.RelayFormatOpenAI) })
+	api.POST("/responses", func(c *gin.Context) { controller.Relay(c, types.RelayFormatOpenAIResponses) })
+}
+
 func SetRelayRouter(router *gin.Engine) {
 	router.Use(middleware.CORS())
 	router.Use(middleware.DecompressRequestMiddleware())

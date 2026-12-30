@@ -16,6 +16,13 @@ along with this program. If not, see <https://www.gnu.org/licenses/>.
 
 For commercial licensing, please contact support@quantumnous.com
 */
+import { useQuery } from '@tanstack/react-query'
+
+import { ErrorState } from '@/components/error-state'
+import { LoadingState } from '@/components/loading-state'
+import { HubRequestNotice } from '@/features/hub/request-notice'
+import { statusQueryOptions } from '@/lib/status-query'
+
 import { PlaygroundChat } from './components/chat/playground-chat'
 import { PlaygroundInput } from './components/input/playground-input'
 import {
@@ -26,6 +33,22 @@ import {
 } from './hooks'
 
 export function Playground() {
+  // A persisted status snapshot may predate privacy mode. Don't mount the
+  // storage-backed conversation or read old prompts while checking the server.
+  const status = useQuery({ ...statusQueryOptions, refetchOnMount: 'always' })
+  if (!status.isFetchedAfterMount) return <LoadingState />
+  if (status.isError || !status.data) return <ErrorState />
+  if (status.data.hub_relay_privacy === true) {
+    return (
+      <div className='mx-auto max-w-xl overflow-y-auto p-4'>
+        <HubRequestNotice playground />
+      </div>
+    )
+  }
+  return <StoredPlayground />
+}
+
+function StoredPlayground() {
   const {
     config,
     parameterEnabled,

@@ -37,6 +37,8 @@ func GetDiskCacheConfig() DiskCacheConfig {
 func SetDiskCacheConfig(config DiskCacheConfig) {
 	diskCacheConfigMu.Lock()
 	defer diskCacheConfigMu.Unlock()
+	// Settings reloads must not re-enable disk buffering on this process.
+	config.Enabled = config.Enabled && !HubRelayPrivacy
 	diskCacheConfig = config
 }
 

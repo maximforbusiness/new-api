@@ -1,6 +1,7 @@
 package service
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
@@ -60,14 +61,22 @@ func ShouldRetryRelayError(c *gin.Context, openaiErr *types.NewAPIError, retryTi
 	return DecideRelayRetry(c, openaiErr, retryTimes).Action == "retry"
 }
 
+// Upstreams may echo arbitrary input even in structured errors. Preserve the
+// status for support, not their message, in local logs and disable notices.
+func relayFailureReason(c *gin.Context, err *types.NewAPIError) string {
+	if common.HubRelayPrivacy {
+		return fmt.Sprintf("status_code=%d", err.StatusCode)
+	}
+	return err.MaskSensitiveErrorWithStatusCode(common.UpstreamAddresses(c)...)
+}
+
 func ProcessChannelError(c *gin.Context, channelError types.ChannelError, err *types.NewAPIError, relayInfo *relaycommon.RelayInfo) {
 	if err == nil {
 		return
 	}
-	upstreamURLs := common.UpstreamAddresses(c)
-	logger.LogError(c, common.LogText("channel error (channel #%d, status code: %d): %s", channelError.ChannelId, err.StatusCode, common.LocalLogPreview(err.MaskSensitiveErrorWithStatusCode(upstreamURLs...))))
+	reason := relayFailureReason(c, err)
+	logger.LogError(c, common.LogText("channel error (channel #%d, status code: %d): %s", channelError.ChannelId, err.StatusCode, common.LocalLogPreview(reason)))
 	if ShouldDisableChannel(err) && channelError.AutoBan {
-		reason := err.MaskSensitiveErrorWithStatusCode(upstreamURLs...)
 		gopool.Go(func() {
 			DisableChannel(channelError, reason)
 		})
@@ -95,20 +104,24 @@ func RecordRelayErrorLog(c *gin.Context, channelId int, err *types.NewAPIError, 
 	if c.Request != nil && c.Request.URL != nil {
 		other.SetPublic("request_path", c.Request.URL.Path)
 	}
-	other.SetPublic("error_type", err.GetErrorType())
-	other.SetPublic("error_code", err.GetErrorCode())
+	if !common.HubRelayPrivacy {
+		other.SetPublic("error_type", err.GetErrorType())
+		other.SetPublic("error_code", err.GetErrorCode())
+	}
 	other.SetPublic("status_code", err.StatusCode)
 	if emptyFailure {
 		other.SetPublic("empty_failure", true)
 	}
 	AppendRelayLogAdminInfo(c, relayInfo, other)
-	appendRequestPluginRecord(relayInfo, other)
-	AppendResponseModelLogInfo(relayInfo, other)
-	AppendTaskPluginContextAuditInfo(c, other)
+	if !common.HubRelayPrivacy {
+		appendRequestPluginRecord(relayInfo, other)
+		AppendResponseModelLogInfo(relayInfo, other)
+		AppendTaskPluginContextAuditInfo(c, other)
+	}
 	startTime := common.GetContextKeyTime(c, constant.ContextKeyRequestStartTime)
 	if startTime.IsZero() {
 		startTime = time.Now()
 	}
 	useTimeSeconds := int(time.Since(startTime).Seconds())
-	model.RecordErrorLog(c, userId, channelId, modelName, tokenName, err.MaskSensitiveErrorWithStatusCode(common.UpstreamAddresses(c)...), tokenId, useTimeSeconds, common.GetContextKeyBool(c, constant.ContextKeyIsStream), userGroup, other)
+	model.RecordErrorLog(c, userId, channelId, modelName, tokenName, relayFailureReason(c, err), tokenId, useTimeSeconds, common.GetContextKeyBool(c, constant.ContextKeyIsStream), userGroup, other)
 }

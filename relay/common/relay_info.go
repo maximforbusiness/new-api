@@ -654,8 +654,7 @@ func genBaseRelayInfo(c *gin.Context, request dto.Request) *RelayInfo {
 
 		isFirstResponse: true,
 		RelayMode:       relayconstant.Path2RelayMode(c.Request.URL.Path),
-		RequestURLPath:  c.Request.URL.String(),
-		RequestHeaders:  cloneRequestHeaders(c),
+		RequestURLPath:  c.Request.URL.Path,
 		IsStream:        isStream,
 
 		StartTime:         startTime,
@@ -670,6 +669,10 @@ func genBaseRelayInfo(c *gin.Context, request dto.Request) *RelayInfo {
 		},
 	}
 
+	if !common.HubRelayPrivacy {
+		info.RequestURLPath = c.Request.URL.String()
+		info.RequestHeaders = cloneRequestHeaders(c)
+	}
 	if info.RelayMode == relayconstant.RelayModeUnknown {
 		info.RelayMode = c.GetInt("relay_mode")
 	}

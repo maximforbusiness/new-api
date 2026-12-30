@@ -37,11 +37,13 @@ const gateway = {
   origin: 'https://api.invalid.ru',
   approved: ['sample-model'],
   rightsAndDataApproved: true,
+  contentHandlingVerified: true,
   paymentsAndReceiptsTested: true,
   registrationAndConsentTested: true,
 }
 const status = {
   setup: true,
+  hub_relay_privacy: true,
   version: 'test',
   server_address: gateway.origin,
   self_use_mode_enabled: false,
@@ -79,6 +81,8 @@ test('a reviewed directory does not require a gateway, but missing owner or appr
     { gateway: { ...gateway, approved: [] } },
     { gateway: { ...gateway, registrationAndConsentTested: undefined } },
     { gateway: { ...gateway, rightsAndDataApproved: false } },
+    { gateway: { ...gateway, contentHandlingVerified: undefined } },
+    { gateway: { ...gateway, contentHandlingVerified: 'true' } },
   ]) {
     assert.equal(releaseConfig.safeParse({ ...site, ...patch }).success, false)
   }
@@ -121,6 +125,10 @@ test('test channels, wrong endpoint, nonboolean status and hidden pricing each p
     ],
     [{ HeaderNavModules: '{"console":"false"}' }, [model]],
     [{ version: '' }, [model]],
+    [{ version: 'v0.0.0' }, [model]],
+    [{ hub_relay_privacy: false }, [model]],
+    [{ hub_relay_privacy: undefined }, [model]],
+    [{ hub_relay_privacy: 'true' }, [model]],
     [{ custom_currency_exchange_rate: 0 }, [model]],
   ]) {
     conf = { ...status, ...patch }

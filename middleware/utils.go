@@ -32,7 +32,7 @@ func abortWithOpenAiMessage(c *gin.Context, statusCode int, message string, code
 		})
 	}
 	c.Abort()
-	logger.LogError(c.Request.Context(), common.LogText("user %d | %s", userId, message))
+	logger.LogError(c.Request.Context(), common.LogText("user %d | %s", userId, common.RelayLogDetail(message)))
 }
 
 // invalidRequestStatus is the status of a request whose body could not be

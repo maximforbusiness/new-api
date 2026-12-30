@@ -169,6 +169,15 @@ export function MediaLinks() {
     </div>
   )
 }
+export function RequestNotice() {
+  const rules = text.requestRules
+  return (
+    <p className='check' role='note'>
+      <strong>{rules.ban}</strong> {rules.risk} {rules.recipients}{' '}
+      <a href='/about/#requests'>{rules.title} →</a>
+    </p>
+  )
+}
 export function Snippet({ code, label }: { code: string; label: string }) {
   return (
     <figure>
@@ -210,6 +219,7 @@ export function ModelArticle({
         <a href='#rates'>{t('Token prices')} ↓</a>
         <a href={`/calculator/#${m.id}`}>{t('Calculator')} →</a>
       </div>
+      <RequestNotice />
       {gateway && connected && (
         <section className='check access'>
           <h2>{text.go}</h2>

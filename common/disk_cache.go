@@ -40,6 +40,9 @@ func EnsureDiskCacheDir() error {
 // cacheType: 缓存类型（body/file）
 // 返回文件路径和文件句柄
 func CreateDiskCacheFile(cacheType DiskCacheType) (string, *os.File, error) {
+	if HubRelayPrivacy {
+		return "", nil, fmt.Errorf("disk cache unavailable in API Hub privacy mode")
+	}
 	if err := EnsureDiskCacheDir(); err != nil {
 		return "", nil, fmt.Errorf("failed to create cache directory: %w", err)
 	}

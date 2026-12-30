@@ -1,5 +1,8 @@
 {
   "translation": {
+    "Never include personal data in model requests, whether yours or anyone else’s.": "禁止在模型请求中包含自己或他人的任何个人信息。",
+    "Check the entire request, including history and automatic context. You are responsible for its contents and send it at your own risk. API Hub does not look for personal data or anonymize requests. External providers may process data abroad and retain it under their own policies.": "请检查完整请求，包括历史记录和自动添加的上下文。您对内容负责并自行承担发送风险。API Hub 不检测个人信息，也不对请求进行匿名化处理。外部供应商可能在境外处理数据，并根据其自身政策保留数据。",
+    "The playground is disabled because it saves chat history in your browser. Use the text API instead.": "由于试验场会在浏览器中保存聊天记录，此功能已停用。请改用文本 API。",
     "Single request": "单次请求",
     "Batch of texts": "批量文本",
     "Agent with cache": "带缓存的智能体",

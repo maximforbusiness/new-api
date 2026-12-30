@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"math"
 	"net/http/httptest"
@@ -32,6 +33,10 @@ import (
 // The configured DSNs must point at isolated test databases. Each dialect runs
 // the real reservation, settlement and log paths with the same billing cases.
 func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
+	runBillingDatabaseMatrix(t, runFixedPriceAccountingCases)
+}
+
+func runBillingDatabaseMatrix(t *testing.T, run func(*testing.T, *gorm.DB, *gorm.DB)) {
 	for _, dialect := range []struct {
 		name   common.DatabaseType
 		env    string
@@ -89,9 +94,71 @@ func TestFixedPriceBillingDatabaseMatrix(t *testing.T) {
 			var version string
 			require.NoError(t, db.Raw(versionQuery).Scan(&version).Error)
 			t.Logf("database: %s", version)
-			runFixedPriceAccountingCases(t, db, logDB)
+			run(t, db, logDB)
 		})
 	}
+}
+
+func TestHubRelayPrivacyDatabaseMatrix(t *testing.T) {
+	oldPrivacy, oldRedis := common.HubRelayPrivacy, common.RedisEnabled
+	oldErrorLog, oldConsume, oldExport := constant.ErrorLogEnabled, common.LogConsumeEnabled, common.DataExportEnabled
+	common.HubRelayPrivacy, common.RedisEnabled = true, false
+	constant.ErrorLogEnabled, common.LogConsumeEnabled, common.DataExportEnabled = false, true, false
+	t.Cleanup(func() {
+		common.HubRelayPrivacy, common.RedisEnabled = oldPrivacy, oldRedis
+		constant.ErrorLogEnabled, common.LogConsumeEnabled, common.DataExportEnabled = oldErrorLog, oldConsume, oldExport
+	})
+	runBillingDatabaseMatrix(t, func(t *testing.T, db, logs *gorm.DB) {
+		user := model.User{Username: "private-relay-test", Group: "default"}
+		require.NoError(t, db.Create(&user).Error)
+		t.Cleanup(func() {
+			require.NoError(t, logs.Where("user_id = ?", user.Id).Delete(&model.Log{}).Error)
+			require.NoError(t, db.Unscoped().Delete(&user).Error)
+		})
+		const marker = "synthetic-echo-1287"
+		ctx, _ := gin.CreateTestContext(httptest.NewRecorder())
+		ctx.Request = httptest.NewRequest("POST", "/v1/chat/completions?query="+marker, nil)
+		ctx.Set("id", user.Id)
+		ctx.Set("original_model", "fixture-model")
+		ctx.Set(common.RequestIdKey, "local-operation")
+		ctx.Set(common.UpstreamRequestIdKey, marker)
+		common.SetContextKey(ctx, constant.ContextKeyIsStream, true)
+		common.SetContextKey(ctx, constant.ContextKeyRequestStartTime, time.Now())
+		info := &relaycommon.RelayInfo{
+			IsStream: true, StreamStatus: relaycommon.NewStreamStatus(), ChannelMeta: &relaycommon.ChannelMeta{},
+			ParamOverrideAudit: []string{marker}, ReasoningEffort: marker,
+			ResponseModel: &relaycommon.ResponseModel{ReturnedModel: marker},
+		}
+		// Empty failures are audited even when ordinary error logs are disabled.
+		info.StreamStatus.MarkNoEvent(marker, 0)
+		failure := types.WithOpenAIError(types.OpenAIError{Message: marker, Code: marker, Type: marker}, 502)
+		RecordPolicyFailure(ctx, 12, failure, PolicyDecision{Action: "stop"})
+		ProcessChannelError(ctx, types.ChannelError{ChannelId: 12}, failure, info)
+		assert.Equal(t, marker, failure.Error(), "the client error is not rewritten")
+
+		info.StreamStatus = relaycommon.NewStreamStatus()
+		info.StreamStatus.RecordError(marker)
+		info.StreamStatus.SetEndReason(relaycommon.StreamEndReasonHandlerStop, errors.New(marker))
+		other := GenerateTextOtherInfo(ctx, info, 1, 1, 1, 0, 0, 0, 1)
+		model.RecordConsumeLog(ctx, user.Id, model.RecordConsumeLogParams{
+			ModelName: "fixture-model", ChannelId: 12, IsStream: true, PromptTokens: 7, CompletionTokens: 3, Quota: 10, Other: other,
+		})
+		var rows []model.Log
+		require.NoError(t, logs.Where("user_id = ?", user.Id).Order("id").Find(&rows).Error)
+		require.Len(t, rows, 2)
+		data, err := common.Marshal(rows)
+		require.NoError(t, err)
+		assert.NotContains(t, string(data), marker)
+		assert.Equal(t, model.LogTypeError, rows[0].Type)
+		assert.Equal(t, "status_code=502", rows[0].Content)
+		assert.Contains(t, rows[0].Other, `"empty_failure":true`)
+		assert.Equal(t, model.LogTypeConsume, rows[1].Type)
+		assert.Equal(t, "local-operation", rows[1].RequestId)
+		assert.Equal(t, 10, rows[1].Quota)
+		assert.Equal(t, 7, rows[1].PromptTokens)
+		assert.Equal(t, 3, rows[1].CompletionTokens)
+		assert.Contains(t, rows[1].Other, `"error_count":1`)
+	})
 }
 
 func runFixedPriceAccountingCases(t *testing.T, db, logDB *gorm.DB) {

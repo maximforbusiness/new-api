@@ -20,6 +20,12 @@ func RouteTag(tag string) gin.HandlerFunc {
 
 func SetUpLogger(server *gin.Engine) {
 	server.Use(redactTaskArtifactAccessQuery())
+	if common.HubRelayPrivacy {
+		// Keep only the registered route template, never the client path or query.
+		server.Use(func(c *gin.Context) {
+			c.Set("hub_route", c.FullPath())
+		})
+	}
 	server.Use(gin.LoggerWithConfig(gin.LoggerConfig{
 		Output: common.LogWriter,
 		Formatter: func(param gin.LogFormatterParams) string {
@@ -34,7 +40,9 @@ func SetUpLogger(server *gin.Engine) {
 			path := param.Path
 			// OAuth callbacks carry one-time codes and state in the query string.
 			// Redact the log value only; the handler still needs the original query.
-			if strings.HasPrefix(path, "/api/oauth/") || strings.HasPrefix(path, "/oauth/") {
+			if common.HubRelayPrivacy {
+				path, _ = param.Keys["hub_route"].(string)
+			} else if strings.HasPrefix(path, "/api/oauth/") || strings.HasPrefix(path, "/oauth/") {
 				path, _, _ = strings.Cut(path, "?")
 			} else if param.Request.URL.RawQuery != "" {
 				query := param.Request.URL.Query().Encode()

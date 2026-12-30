@@ -27,6 +27,8 @@ const { QueryClient, QueryClientProvider } =
   await import('@tanstack/react-query')
 const { api } = await import('@/lib/api')
 const { ApiKeysProvider } = await import('../api-keys-provider')
+const { ApiKeysPrimaryButtons } = await import('../api-keys-primary-buttons')
+const { ApiKeysDialogs } = await import('../api-keys-dialogs')
 const { ApiKeysMutateDrawer } = await import('../api-keys-mutate-drawer')
 
 const i18n = createInstance()
@@ -203,6 +205,37 @@ afterEach(() => {
     renderedDrawer.queryClient.clear()
     renderedDrawer = null
   }
+})
+
+test('shows the rules before opening the key form on a private gateway and allows cancellation', async () => {
+  installApiFixtures([])
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  })
+  renderedDrawer = { queryClient }
+  queryClient.setQueryData(['status'], { hub_relay_privacy: true })
+  render(
+    <QueryClientProvider client={queryClient}>
+      <I18nextProvider i18n={i18n}>
+        <ApiKeysProvider>
+          <ApiKeysPrimaryButtons />
+          <ApiKeysDialogs />
+        </ApiKeysProvider>
+      </I18nextProvider>
+    </QueryClientProvider>
+  )
+  fireEvent.click(screen.getByRole('button', { name: 'Create API Key' }))
+  const notice = await screen.findByRole('note')
+  expect(notice).toHaveTextContent('personal data')
+  expect(notice).toHaveTextContent('at your own risk')
+  expect(notice).toHaveTextContent('abroad')
+  expect(screen.queryByLabelText('Name')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+  expect(screen.queryByLabelText('Name')).toBeNull()
+  fireEvent.click(screen.getByRole('button', { name: 'Create API Key' }))
+  fireEvent.click(await screen.findByRole('button', { name: 'Continue' }))
+  expect(await screen.findByText('Name')).toBeVisible()
 })
 
 describe('API keys mutate drawer Auto group integration', () => {

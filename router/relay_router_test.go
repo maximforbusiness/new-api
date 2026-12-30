@@ -181,3 +181,23 @@ func setupRelayRouterTestDB(t *testing.T) {
 		}
 	})
 }
+
+func TestHubRelayPrivacyRoutes(t *testing.T) {
+	old := common.HubRelayPrivacy
+	common.HubRelayPrivacy = true
+	t.Cleanup(func() { common.HubRelayPrivacy = old })
+	engine := gin.New()
+	SetRouter(engine, WebAssets{})
+	for _, route := range []struct {
+		method, path string
+		code         int
+	}{
+		{"GET", "/v1/models", 401}, {"POST", "/v1/responses", 401}, {"POST", "/v1/chat/completions", 401},
+		{"POST", "/v1/images/generations", 404}, {"POST", "/v1/messages", 404}, {"POST", "/pg/chat/completions", 404},
+		{"POST", "/v1/files", 404}, {"POST", "/v1/videos", 404}, {"GET", "/v1/responses", 404},
+	} {
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, httptest.NewRequest(route.method, route.path, nil))
+		assert.Equal(t, route.code, w.Code, route.path)
+	}
+}

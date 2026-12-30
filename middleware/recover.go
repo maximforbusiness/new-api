@@ -14,8 +14,12 @@ func RelayPanicRecover() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		defer func() {
 			if err := recover(); err != nil {
-				common.SysLog(common.LogText("panic detected: %v", err))
-				common.SysLog(common.LogText("stacktrace from panic: %s", string(debug.Stack())))
+				if common.HubRelayPrivacy {
+					common.SysError(common.LogText("request panic, request_id=%s", c.GetString(common.RequestIdKey)))
+				} else {
+					common.SysLog(common.LogText("panic detected: %v", err))
+					common.SysLog(common.LogText("stacktrace from panic: %s", string(debug.Stack())))
+				}
 				c.JSON(http.StatusInternalServerError, gin.H{
 					"error": gin.H{
 						"message": panicResponseMessage,
@@ -32,8 +36,17 @@ func RelayPanicRecover() gin.HandlerFunc {
 // PanicRecover is the server-wide panic recovery. Gin logs the panic stack
 // through common.ErrorLogWriter so it reaches the current log file.
 func PanicRecover() gin.HandlerFunc {
-	return gin.CustomRecoveryWithWriter(common.ErrorLogWriter, func(c *gin.Context, err any) {
-		common.SysLog(common.LogText("panic detected: %v", err))
+	writer := common.ErrorLogWriter
+	if common.HubRelayPrivacy {
+		// Gin otherwise dumps the panic value and, for some errors, request headers.
+		writer = nil
+	}
+	return gin.CustomRecoveryWithWriter(writer, func(c *gin.Context, err any) {
+		if common.HubRelayPrivacy {
+			common.SysError(common.LogText("request panic, request_id=%s", c.GetString(common.RequestIdKey)))
+		} else {
+			common.SysLog(common.LogText("panic detected: %v", err))
+		}
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": gin.H{
 				"message": panicResponseMessage,

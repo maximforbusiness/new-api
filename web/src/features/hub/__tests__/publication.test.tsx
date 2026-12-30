@@ -21,12 +21,14 @@ import { expect, it } from 'vitest'
 
 import { models } from '../catalog'
 import { FamilyComparison, ModelArticle } from '../directory'
+import { About } from '../layout'
 
 it('keeps cabinet actions off unapproved versions even on a connected site', () => {
   const item = models.find((m) => m.id === 'glm-5.4')
   if (!item) throw new Error('Missing GLM fixture')
   const gateway = {
     origin: 'https://console.invalid',
+    contentHandlingVerified: true as const,
     approved: ['glm-5.3-flash'],
   }
   const { rerender } = render(<ModelArticle model={item} gateway={gateway} />)
@@ -59,4 +61,39 @@ it('compares the same input and output counts and links each row to its own card
     'href',
     `/models/${example.id}/`
   )
+})
+
+it('warns about user responsibility before signup and the example request', () => {
+  render(
+    <ModelArticle
+      model={models[0]}
+      gateway={{
+        origin: 'https://console.invalid',
+        contentHandlingVerified: true as const,
+        approved: [models[0].id],
+      }}
+    />
+  )
+  const note = screen.getByRole('note')
+  expect(note).toHaveTextContent(/запрещены любые персональные данные/)
+  expect(note).toHaveTextContent(/на свой риск/)
+  expect(note).toHaveTextContent(/не обезличивает/)
+  expect(note).toHaveTextContent(/за рубежом/)
+  expect(note).toAppearBefore(screen.getByRole('link', { name: /Sign up/ }))
+  expect(note).toAppearBefore(screen.getByRole('figure'))
+})
+
+it('distinguishes a preview requirement from verified handling and external retention', () => {
+  const site = { origin: 'https://hub.invalid' }
+  const { rerender } = render(<About site={site} />)
+  expect(screen.getByText(/До подтверждения этого режима/)).toBeVisible()
+  expect(screen.queryByText(/Мы не сохраняем их содержимое/)).toBeNull()
+  const gateway = {
+    origin: 'https://console.invalid',
+    contentHandlingVerified: true as const,
+    approved: [models[0].id],
+  }
+  rerender(<About site={{ ...site, gateway }} />)
+  expect(screen.getByText(/Мы не сохраняем их содержимое/)).toBeVisible()
+  expect(screen.getByText(/правила доступа и хранения/)).toBeVisible()
 })

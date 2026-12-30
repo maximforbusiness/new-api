@@ -46,7 +46,11 @@ export interface Publication {
     privacy: string
     terms: string
   }
-  gateway?: { origin: string; approved: string[] }
+  gateway?: {
+    origin: string
+    approved: string[]
+    contentHandlingVerified: true
+  }
 }
 export interface Page {
   path: string

@@ -1,5 +1,8 @@
 {
   "translation": {
+    "Never include personal data in model requests, whether yours or anyone else’s.": "В заданиях для моделей запрещены любые персональные данные — свои и чужие.",
+    "Check the entire request, including history and automatic context. You are responsible for its contents and send it at your own risk. API Hub does not look for personal data or anonymize requests. External providers may process data abroad and retain it under their own policies.": "Проверьте весь запрос, включая историю и автоматически добавленный контекст. Вы отвечаете за содержание и отправляете запрос на свой риск. API Hub не ищет персональные данные и не обезличивает запросы. Внешние поставщики могут обрабатывать данные за рубежом и хранить их по своим правилам.",
+    "The playground is disabled because it saves chat history in your browser. Use the text API instead.": "Тестовый чат отключён, поскольку он сохраняет историю в браузере. Используйте текстовый API.",
     "Single request": "Один запрос",
     "Batch of texts": "Пакет текстов",
     "Agent with cache": "Агент с кэшем",

@@ -1,5 +1,8 @@
 {
   "translation": {
+    "Never include personal data in model requests, whether yours or anyone else’s.": "Les requêtes aux modèles ne doivent contenir aucune donnée personnelle, ni les vôtres ni celles d’autrui.",
+    "Check the entire request, including history and automatic context. You are responsible for its contents and send it at your own risk. API Hub does not look for personal data or anonymize requests. External providers may process data abroad and retain it under their own policies.": "Vérifiez toute la requête, y compris l’historique et le contexte ajouté automatiquement. Vous êtes responsable du contenu et l’envoyez à vos risques. API Hub ne recherche pas les données personnelles et n’anonymise pas les requêtes. Les fournisseurs externes peuvent traiter les données à l’étranger et les conserver selon leurs propres règles.",
+    "The playground is disabled because it saves chat history in your browser. Use the text API instead.": "Le bac à sable est désactivé car il enregistre l’historique dans le navigateur. Utilisez plutôt l’API texte.",
     "Single request": "Requête unique",
     "Batch of texts": "Lot de textes",
     "Agent with cache": "Agent avec cache",

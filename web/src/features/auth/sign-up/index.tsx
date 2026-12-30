@@ -19,6 +19,7 @@ For commercial licensing, please contact support@quantumnous.com
 import { Link } from '@tanstack/react-router'
 import { useTranslation } from 'react-i18next'
 
+import { HubRequestNotice } from '@/features/hub/request-notice'
 import { useStatus } from '@/hooks/use-status'
 
 import { AuthLayout } from '../auth-layout'
@@ -48,6 +49,7 @@ export function SignUp() {
           </p>
         </div>
 
+        {status?.hub_relay_privacy === true && <HubRequestNotice />}
         <SignUpForm />
 
         <TermsFooter

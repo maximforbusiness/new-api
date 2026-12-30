@@ -29,6 +29,10 @@ func printHelp() {
 	fmt.Println("Usage: newapi [--port <port>] [--log-dir <log directory>] [--version] [--help]")
 }
 
+// HubRelayPrivacy is selected once at startup, before the gateway accepts
+// requests. It restricts relay protocols and diagnostics, not user text.
+var HubRelayPrivacy bool
+
 func InitEnv() {
 	flag.Parse()
 
@@ -86,7 +90,14 @@ func InitEnv() {
 	}
 
 	// Initialize variables from constants.go that were using environment variables
-	DebugEnabled = os.Getenv("DEBUG") == "true"
+	if raw, present := os.LookupEnv("HUB_RELAY_PRIVACY"); present {
+		enabled, err := strconv.ParseBool(raw)
+		if err != nil {
+			log.Fatal(LogText("HUB_RELAY_PRIVACY must be a boolean"))
+		}
+		HubRelayPrivacy = enabled
+	}
+	DebugEnabled = !HubRelayPrivacy && os.Getenv("DEBUG") == "true"
 	MemoryCacheEnabled = os.Getenv("MEMORY_CACHE_ENABLED") == "true"
 	IsMasterNode = os.Getenv("NODE_TYPE") != "slave"
 	PasswordLoginEncryptionEnabled = GetEnvOrDefaultBool("PASSWORD_LOGIN_ENCRYPTION_ENABLED", false)
@@ -185,7 +196,7 @@ func positiveUserSessionEnv(name string, fallback int) int {
 
 func initConstantEnv() {
 	constant.StreamingTimeout = GetEnvOrDefault("STREAMING_TIMEOUT", 300)
-	constant.DifyDebug = GetEnvOrDefaultBool("DIFY_DEBUG", true)
+	constant.DifyDebug = !HubRelayPrivacy && GetEnvOrDefaultBool("DIFY_DEBUG", true)
 	constant.MaxFileDownloadMB = GetEnvOrDefault("MAX_FILE_DOWNLOAD_MB", 64)
 	constant.StreamScannerMaxBufferMB = GetEnvOrDefault("STREAM_SCANNER_MAX_BUFFER_MB", 128)
 	// MaxRequestBodyMB 请求体最大大小（解压后），用于防止超大请求/zip bomb导致内存暴涨

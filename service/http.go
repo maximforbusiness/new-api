@@ -19,7 +19,7 @@ func CloseResponseBodyGracefully(httpResponse *http.Response) {
 	}
 	err := httpResponse.Body.Close()
 	if err != nil {
-		common.SysError(common.LogText("failed to close response body: %s", err.Error()))
+		common.SysError(common.LogText("failed to close response body: %s", common.RelayLogDetail(err.Error())))
 	}
 }
 
@@ -29,6 +29,10 @@ func CloseResponseBodyGracefully(httpResponse *http.Response) {
 // ID). When the upstream header is X-Oneapi-Request-Id, the value is captured
 // into the Gin context for later logging.
 func ShouldCopyUpstreamHeader(c *gin.Context, k string, v []string) bool {
+	if common.HubRelayPrivacy {
+		// Never accept upstream cookies, cache policy or opaque identifiers.
+		return strings.EqualFold(k, "Content-Type") && len(v) != 0
+	}
 	if strings.EqualFold(k, "Content-Length") {
 		return false
 	}
@@ -73,7 +77,7 @@ func IOCopyBytesGracefully(c *gin.Context, src *http.Response, data []byte) {
 
 	_, err := io.Copy(c.Writer, body)
 	if err != nil {
-		logger.LogError(c, common.LogText("failed to copy response body: %s", err.Error()))
+		logger.LogError(c, common.LogText("failed to copy response body: %s", common.RelayLogDetail(err.Error())))
 	}
 	c.Writer.Flush()
 }
