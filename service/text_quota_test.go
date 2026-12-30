@@ -1772,3 +1772,67 @@ func TestPostTextConsumeQuotaLogsMissingUsageAsStructuredContent(t *testing.T) {
 		map[string]any{"key": "Upstream returned no usage, so nothing was charged (possibly an upstream timeout)"},
 	}, other["content_parts"])
 }
+
+func TestHubChargeDatabaseMatrix(t *testing.T) {
+	runBillingDatabaseMatrix(t, func(t *testing.T, db, logs *gorm.DB) {
+		require.NoError(t, db.AutoMigrate(&model.HubCharge{}))
+		user := model.User{Username: "hub-wallet", Group: "default", Quota: 700_000_000}
+		require.NoError(t, db.Create(&user).Error)
+		token := model.Token{UserId: user.Id, Key: "hubtestwallet", RemainQuota: 600_000_000}
+		require.NoError(t, db.Create(&token).Error)
+		t.Cleanup(func() {
+			require.NoError(t, db.Where("user_id = ?", user.Id).Delete(&model.HubCharge{}).Error)
+			require.NoError(t, db.Unscoped().Delete(&token).Error)
+			require.NoError(t, db.Unscoped().Delete(&user).Error)
+		})
+		h := model.HubCharge{ID: "first", UserID: user.Id, TokenID: token.Id, Reserved: 400_000_000, Quote: "snapshot"}
+		const daily = 500_000_000
+		require.NoError(t, model.ReserveHubCharge(h, daily))
+		assert.ErrorIs(t, model.ReserveHubCharge(h, daily), model.ErrHubDuplicate)
+		next := h
+		next.ID = "second"
+		assert.ErrorIs(t, model.ReserveHubCharge(next, daily), model.ErrHubBudget)
+		require.NoError(t, model.BindHubPurchase(h.ID, "test-purchase"))
+		assert.Error(t, model.SettleHubCharge(h.ID, -1, 0, ""))
+		assert.Error(t, model.SettleHubCharge(h.ID, h.Reserved+1, 0, ""))
+		require.NoError(t, model.SettleHubCharge(h.ID, 10000, 6000, "usage"))
+		assert.Error(t, model.SettleHubCharge(h.ID, 10000, 6000, "usage"))
+		require.NoError(t, model.ReserveHubCharge(next, daily))
+		assert.Error(t, model.BindHubPurchase(next.ID, "test-purchase"))
+		require.NoError(t, model.SettleHubCharge(next.ID, 0, 0, ""))
+		next.ID = "too-large"
+		next.Reserved = daily
+		assert.ErrorIs(t, model.ReserveHubCharge(next, daily), model.ErrHubBudget)
+		next.Reserved = token.RemainQuota
+		assert.ErrorIs(t, model.ReserveHubCharge(next, 800_000_000), model.ErrHubBudget)
+		require.NoError(t, db.First(&user, user.Id).Error)
+		require.NoError(t, db.First(&token, token.Id).Error)
+		assert.Equal(t, 699_990_000, user.Quota)
+		assert.Equal(t, 599_990_000, token.RemainQuota)
+		assert.Equal(t, 10000, user.UsedQuota)
+		assert.Equal(t, 10000, token.UsedQuota)
+		assert.Equal(t, 1, user.RequestCount)
+		if !common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+			pool, err := db.DB()
+			require.NoError(t, err)
+			pool.SetMaxOpenConns(2)
+		}
+		result := make(chan error, 2)
+		start := make(chan struct{})
+		for _, id := range []string{"parallel-a", "parallel-b"} {
+			go func() {
+				<-start
+				record := h
+				record.ID = id
+				result <- model.ReserveHubCharge(record, daily)
+			}()
+		}
+		close(start)
+		a, b := <-result, <-result
+		if a != nil {
+			a, b = b, a
+		}
+		assert.NoError(t, a)
+		assert.ErrorIs(t, b, model.ErrHubBudget)
+	})
+}

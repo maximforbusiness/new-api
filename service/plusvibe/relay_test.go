@@ -1,0 +1,335 @@
+package plusvibe
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/MoeForge/moego/ojson"
+	"github.com/QuantumNous/new-api/common"
+	"github.com/QuantumNous/new-api/i18n"
+	"github.com/QuantumNous/new-api/middleware"
+	"github.com/QuantumNous/new-api/model"
+	"github.com/QuantumNous/new-api/setting/operation_setting"
+	"github.com/gin-gonic/gin"
+	"github.com/glebarez/sqlite"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+	"gorm.io/gorm"
+)
+
+const variant = `{"pinAs":"` + pin + `","addressAs":"` + Model + `","providerAlias":"garnet","inputRub":3,"outputRub":12,"cacheReadRub":0.3,"cacheWriteRub":3,"cacheable":true,"isDefault":true}`
+const pricing = `{"currency":"RUB","data":[{"model":"` + Model + `","variants":[` + variant + `]}]}`
+const chat = `{"model":"` + Model + `","messages":[{"role":"user","content":"fixture-prompt"}],"max_tokens":128,"temperature":0}`
+const responses = `{"model":"` + Model + `","input":"fixture-prompt","max_output_tokens":128}`
+const chatUsage = `{"prompt_tokens":16,"completion_tokens":1,"total_tokens":17}`
+const responseBody = `{"status":"completed","output":[{}],"usage":{"input_tokens":16,"output_tokens":1,"total_tokens":17,"input_tokens_details":{"cached_tokens":4,"cache_write_tokens":2}}}`
+const chatBody = `{"choices":[{"message":{"content":"fixture-output"}}],"usage":` + chatUsage + `}`
+const chatStream = "data: {\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\ndata: {\"choices\":[],\"usage\":" + chatUsage + "}\n\ndata: [DONE]\n\n"
+
+type transport func(*http.Request) (*http.Response, error)
+
+func (f transport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+func samplePolicy() policy {
+	return policy{"trial-a", rates{500, 2000, 50, 500}, 3500, common.GetPointer(500), 10, 4, 128, 1, 1}
+}
+
+func TestAccountPricing(t *testing.T) {
+	p := samplePolicy()
+	require.True(t, p.valid())
+	buy, err := p.purchase([]byte(pricing))
+	require.NoError(t, err)
+	assert.Equal(t, rates{300, 1200, 30, 300}, buy)
+	for _, replace := range [][2]string{{"RUB", "USD"}, {pin, Model + ":other"}, {variant, variant + "," + variant}, {"0.3", "0.31"}, {"0.3", "0"}, {"0.3", "0.301"}, {`"cacheWriteRub":3`, `"cacheWriteRub":4`}, {`"inputRub":3`, `"inputRub":3.1`}, {`"outputRub":12`, `"outputRub":13`}, {`"outputRub":12`, `"outputRub":1e30`}, {`"cacheable":true`, `"cacheable":true,"contextTiers":[]`}} {
+		_, err = p.purchase([]byte(strings.Replace(pricing, replace[0], replace[1], 1)))
+		assert.Error(t, err, replace[1])
+	}
+	for _, raw := range []string{`{}`, `{"prompt_tokens":1,"completion_tokens":-1,"total_tokens":0}`, `{"prompt_tokens":1,"completion_tokens":2,"total_tokens":2}`, `{"prompt_tokens":18446744073709551615,"completion_tokens":1,"total_tokens":0}`, `{"prompt_tokens":2,"completion_tokens":129,"total_tokens":131}`, `{"prompt_tokens":2,"completion_tokens":1,"total_tokens":3,"prompt_tokens_details":{"cached_tokens":3}}`} {
+		_, err := measure(ojson.Parse(raw), false, 128)
+		assert.Error(t, err, raw)
+	}
+}
+
+func TestPrivateRelay(t *testing.T) {
+	require.NoError(t, i18n.Init())
+	oldRedis, oldLogEnabled := common.RedisEnabled, common.LogConsumeEnabled
+	common.RedisEnabled, common.LogConsumeEnabled = false, true
+	t.Cleanup(func() { common.RedisEnabled, common.LogConsumeEnabled = oldRedis, oldLogEnabled })
+	oldDB, oldLog, oldPrivacy, oldExport := model.DB, model.LOG_DB, common.HubRelayPrivacy, common.DataExportEnabled
+	common.HubRelayPrivacy, common.DataExportEnabled = true, false
+	t.Cleanup(func() {
+		model.DB, model.LOG_DB, common.HubRelayPrivacy, common.DataExportEnabled = oldDB, oldLog, oldPrivacy, oldExport
+	})
+	t.Setenv("SQL_DSN", "local")
+	t.Setenv("LOG_SQL_DSN", "")
+	oldSQLite, oldMaster := common.SQLitePath, common.IsMasterNode
+	common.SQLitePath, common.IsMasterNode = ":memory:", false
+	t.Cleanup(func() { common.SQLitePath, common.IsMasterNode = oldSQLite, oldMaster })
+	require.NoError(t, model.InitDB())
+	db := model.DB
+	model.LOG_DB = db
+	sql, err := db.DB()
+	require.NoError(t, err)
+	sql.SetMaxOpenConns(1)
+	t.Cleanup(func() { require.NoError(t, sql.Close()) })
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.HubCharge{}, &model.Log{}))
+	require.NoError(t, db.Create(&model.User{Username: "synthetic", Quota: 20 * units, Group: "default"}).Error)
+	require.NoError(t, db.Create(&model.Token{UserId: 1, Key: "privateclient", RemainQuota: 20 * units, ModelLimitsEnabled: true, ModelLimits: Model}).Error)
+	var calls int
+	var rid string
+	var historyMismatch bool
+	code, reply, price := 200, chatBody, pricing
+	r := &Relay{config: samplePolicy(), key: "synthetic-supplier-key"}
+	r.client = &http.Client{Transport: transport(func(req *http.Request) (*http.Response, error) {
+		assert.Equal(t, "https://plusvibeapi.ru", req.URL.Scheme+"://"+req.URL.Host)
+		if req.URL.Path != "/v1/generations" {
+			assert.Empty(t, req.URL.RawQuery)
+		}
+		assert.Equal(t, "Bearer "+r.key, req.Header.Get("Authorization"))
+		assert.Empty(t, req.Header.Get("X-Forwarded-For"))
+		assert.Empty(t, req.Header.Get("Idempotency-Key"))
+		h := http.Header{"Date": {time.Now().UTC().Format(http.TimeFormat)}, "Content-Type": {"application/json"}}
+		if req.URL.Path == "/v1/generations" {
+			assert.Equal(t, "GET", req.Method)
+			require.Equal(t, "request_id="+rid, req.URL.RawQuery)
+			cost := "0.00006"
+			if strings.Contains(reply, "cached_tokens") {
+				cost = "0.0000492"
+			}
+			if historyMismatch {
+				cost = "0.01"
+			}
+			result := `{"data":[{"request_id":"` + rid + `","status":"completed","model":"` + Model + `","address_as":"` + pin + `","route":"garnet","prompt_tokens":16,"completion_tokens":1,"total_tokens":17,"cost_rub":` + cost + `}]}`
+			return &http.Response{Header: h, StatusCode: 200, Body: io.NopCloser(strings.NewReader(result))}, nil
+		}
+		if req.Method == "GET" {
+			assert.Equal(t, "/v1/pricing", req.URL.Path)
+			return &http.Response{Header: h, StatusCode: 200, Body: io.NopCloser(strings.NewReader(price))}, nil
+		}
+		calls++
+		rid = uuid.NewString()
+		h.Set("X-Plusvibe-Request-Id", rid)
+		data, err := io.ReadAll(req.Body)
+		require.NoError(t, err)
+		obj := ojson.ParseBytes(data)
+		assert.Equal(t, pin, obj.Get("model").Str)
+		assert.Equal(t, "false", obj.Get("store").Raw)
+		assert.Equal(t, "3", obj.Get("max_price.input").Raw)
+		assert.Equal(t, "12", obj.Get("max_price.output").Raw)
+		if req.URL.Path == "/v1/chat/completions" {
+			assert.Equal(t, "0", obj.Get("temperature").Raw)
+			assert.Equal(t, "128", obj.Get("max_tokens").Raw)
+			if obj.Get("stream").Bool() {
+				assert.True(t, obj.Get("stream_options.include_usage").Bool())
+			}
+		} else {
+			assert.Equal(t, "/v1/responses", req.URL.Path)
+			assert.Equal(t, "128", obj.Get("max_output_tokens").Raw)
+		}
+		if obj.Get("stream").Bool() {
+			h.Set("Content-Type", "text/event-stream")
+		}
+		if code == 0 {
+			return nil, errors.New("fixture-timeout")
+		}
+		r.current.Store(nil) // a price withdrawal after acceptance must not change settlement
+		return &http.Response{Header: h, StatusCode: code, Body: io.NopCloser(strings.NewReader(reply))}, nil
+	})}
+	engine := gin.New()
+	engine.Use(middleware.RequestId())
+	r.Mount(engine)
+	send := func(payload, id string) *httptest.ResponseRecorder {
+		path := "/v1/chat/completions"
+		if strings.Contains(payload, `"input"`) {
+			path = "/v1/responses"
+		}
+		req := httptest.NewRequest("POST", path, strings.NewReader(payload))
+		req.Header.Set("Authorization", "Bearer sk-privateclient")
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("X-Forwarded-For", "192.0.2.1")
+		req.Header.Set("Idempotency-Key", id)
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+		return w
+	}
+	require.NoError(t, r.refresh(t.Context()))
+	r.current.Load().Checked = time.Now().Add(-2 * time.Minute)
+	assert.Equal(t, 503, send(chat, uuid.NewString()).Code)
+	require.NoError(t, r.refresh(t.Context()))
+	price = "{}"
+	require.Error(t, r.refresh(t.Context()))
+	assert.Equal(t, 503, send(chat, uuid.NewString()).Code)
+	price = pricing
+	require.NoError(t, r.refresh(t.Context()))
+	assert.Equal(t, 400, send(chat, "").Code)
+	for _, tc := range []struct {
+		key    string
+		status int
+	}{{"", 401}, {"Bearer sk-expiredfixture", 401}, {"Bearer sk-noaccess", 403}, {"Bearer sk-unlimited", 403}, {"Bearer sk-privateclient", 200}} {
+		if tc.status == 403 || strings.Contains(tc.key, "expired") {
+			tok := model.Token{UserId: 1, Key: strings.TrimPrefix(tc.key, "Bearer sk-"), RemainQuota: 10 * units, ModelLimitsEnabled: true, ModelLimits: Model}
+			if strings.Contains(tc.key, "expired") {
+				tok.ExpiredTime = 1
+			} else if strings.Contains(tc.key, "unlimited") {
+				tok.UnlimitedQuota = true
+			} else {
+				tok.ModelLimits = "other"
+			}
+			require.NoError(t, db.Create(&tok).Error)
+		}
+		req := httptest.NewRequest("GET", "/v1/models", nil)
+		req.Header.Set("Authorization", tc.key)
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+		assert.Equal(t, tc.status, w.Code)
+		if tc.status == 200 {
+			assert.Contains(t, w.Body.String(), "trial-a")
+			assert.NotContains(t, w.Body.String(), "garnet")
+		}
+	}
+
+	for _, v := range []string{"-1", "0", "null", "1.5", "129", "18446744073709551615", `128,"max_tokens":1`, `128,"max_completion_tokens":1`, `128,"max_price":8`, `128,"store":true`, `128,"metadata":{}`, `128,"tools":[]`} {
+		assert.Equal(t, 400, send(strings.Replace(chat, "128", v, 1), uuid.NewString()).Code, v)
+	}
+	assert.Zero(t, calls)
+	for _, tc := range []struct {
+		payload, result string
+		want            int
+	}{
+		{chat, chatBody, 10000}, {responses, responseBody, 8200},
+		{strings.Replace(chat, "{", `{"stream":true,`, 1), chatStream, 10000},
+		{strings.Replace(responses, "{", `{"stream":true,`, 1), "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":" + responseBody + "}\n\n", 8200},
+	} {
+		require.NoError(t, r.refresh(t.Context()))
+		reply = tc.result
+		id := uuid.NewString()
+		w := send(tc.payload, id)
+		require.Equal(t, 200, w.Code, w.Body.String())
+		assert.Equal(t, reply, w.Body.String())
+		assert.Equal(t, "trial-a", w.Header().Get("X-Hub-Tariff"))
+		var h model.HubCharge
+		require.NoError(t, db.Where("id = ?", w.Header().Get("X-Hub-Operation")).First(&h).Error)
+		assert.Equal(t, tc.want, h.Charge)
+		assert.Equal(t, tc.want*6/10, h.ConfirmedCost)
+		assert.Equal(t, "settled", h.State)
+		assert.NotContains(t, h.Quote, "fixture-")
+		require.NoError(t, r.refresh(t.Context()))
+		assert.Equal(t, 409, send(tc.payload, id).Code)
+	}
+	code, reply = 422, `{"error":{"message":"fixture-failure","type":"price_bound_no_lane"}}`
+	w := send(chat, uuid.NewString())
+	assert.Equal(t, 422, w.Code)
+	assert.NotContains(t, w.Body.String(), reply)
+	require.NoError(t, r.refresh(t.Context()))
+	code = 0
+	id := uuid.NewString()
+	assert.Equal(t, 502, send(chat, id).Code)
+	assert.Equal(t, 409, send(chat, id).Code)
+	code, reply = 200, strings.TrimSuffix(chatStream, "data: [DONE]\n\n")
+	w = send(strings.Replace(chat, "{", `{"stream":true,`, 1), uuid.NewString())
+	assert.Contains(t, w.Body.String(), "stream interrupted")
+	assert.NotContains(t, w.Body.String(), "[DONE]")
+	require.NoError(t, r.refresh(t.Context()))
+	code, reply = 200, chatBody
+	historyMismatch = true
+	assert.Equal(t, 503, send(chat, uuid.NewString()).Code)
+	require.NoError(t, r.refresh(t.Context()))
+	assert.Equal(t, 402, send(chat, uuid.NewString()).Code)
+	assert.Equal(t, 8, calls)
+	var user model.User
+	var token model.Token
+	require.NoError(t, db.First(&user).Error)
+	require.NoError(t, db.First(&token).Error)
+	assert.Equal(t, 36400, user.UsedQuota)
+	assert.Equal(t, user.UsedQuota, token.UsedQuota)
+	assert.Equal(t, 20*units-36400, token.RemainQuota)
+	assert.Equal(t, user.Quota, token.RemainQuota)
+	var logs []model.Log
+	require.NoError(t, db.Find(&logs).Error)
+	require.Len(t, logs, 4)
+	raw, err := common.Marshal(logs)
+	require.NoError(t, err)
+	assert.NotContains(t, string(raw), "fixture-")
+	assert.NotContains(t, string(raw), "privateclient")
+}
+
+func TestStartRequiresPrivateCredentialsAndRUB(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOST", "127.0.0.1")
+	t.Setenv("CREDENTIALS_DIRECTORY", dir)
+	t.Setenv("BATCH_UPDATE_ENABLED", "false")
+	p := filepath.Join(dir, "policy")
+	b, err := common.Marshal(samplePolicy())
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(p, b, 0600))
+	oldPrivacy, oldRedis, oldRegister, oldRate := common.HubRelayPrivacy, common.RedisEnabled, common.RegisterEnabled, common.QuotaPerUnit
+	settings := operation_setting.GetGeneralSetting()
+	original := *settings
+	oldDB := model.DB
+	t.Cleanup(func() {
+		common.HubRelayPrivacy, common.RedisEnabled, common.RegisterEnabled, common.QuotaPerUnit = oldPrivacy, oldRedis, oldRegister, oldRate
+		*settings = original
+		model.DB = oldDB
+	})
+	common.HubRelayPrivacy, common.RedisEnabled, common.RegisterEnabled = true, false, false
+	settings.QuotaDisplayType = "CUSTOM"
+	settings.CustomCurrencySymbol = "₽"
+	settings.CustomCurrencyExchangeRate = 1
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	common.QuotaPerUnit = 500000
+	_, err = Start(ctx, p)
+	require.ErrorContains(t, err, "exclusive")
+	common.QuotaPerUnit = units
+	_, err = Start(ctx, p)
+	require.ErrorContains(t, err, "credential")
+	file := filepath.Join(dir, "plusvibe")
+	require.NoError(t, os.WriteFile(file, []byte("synthetic-test-only"), 0600))
+	require.NoError(t, os.Chmod(file, 0644))
+	_, err = Start(ctx, p)
+	require.ErrorContains(t, err, "credential")
+	require.NoError(t, os.Chmod(file, 0400))
+	db, err := gorm.Open(sqlite.Open(":memory:"))
+	require.NoError(t, err)
+	model.DB = db
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	r, err := Start(ctx, p)
+	require.NoError(t, err)
+	assert.False(t, r.active(r.current.Load()))
+}
+
+func TestPublicModelInResponses(t *testing.T) {
+	for _, tc := range []struct {
+		body              string
+		stream, responses bool
+	}{
+		{`{"model":"` + pin + `","choices":[{"message":{"content":"` + pin + `"}}],"usage":` + chatUsage + `}`, false, false},
+		{strings.Replace(chatStream, `"choices"`, `"model":"`+pin+`","choices"`, 1), true, false},
+		{"data: {\"type\":\"response.completed\",\"response\":" + strings.Replace(responseBody, `"status"`, `"model":"`+pin+`","status"`, 1) + "}\n\n", true, true},
+	} {
+		res := &http.Response{StatusCode: 200, Header: http.Header{"Content-Type": {"application/json"}}, Body: io.NopCloser(strings.NewReader(tc.body))}
+		if tc.stream {
+			res.Header.Set("Content-Type", "text/event-stream")
+		}
+		w := httptest.NewRecorder()
+		_, final, err := readResult(res, w, tc.stream, tc.responses, 128, "synthetic-supplier-key")
+		require.NoError(t, err)
+		data := w.Body.String() + string(final)
+		assert.Contains(t, data, `"model":"`+Model+`"`)
+		assert.NotContains(t, data, `"model":"`+pin+`"`)
+		if !tc.stream {
+			assert.Contains(t, data, `"content":"`+pin+`"`)
+		}
+	}
+}

@@ -32,6 +32,7 @@ import (
 	"github.com/QuantumNous/new-api/router"
 	"github.com/QuantumNous/new-api/service"
 	"github.com/QuantumNous/new-api/service/authz"
+	"github.com/QuantumNous/new-api/service/plusvibe"
 	_ "github.com/QuantumNous/new-api/setting/performance_setting"
 	"github.com/QuantumNous/new-api/setting/ratio_setting"
 
@@ -86,6 +87,24 @@ func main() {
 		}
 	}()
 
+	host := os.Getenv("HOST")
+	var hub *plusvibe.Relay
+	if path, ok := os.LookupEnv("HUB_PLUSVIBE_POLICY"); ok {
+		lifetime, stop := context.WithCancel(context.Background())
+		defer stop()
+		hub, err = plusvibe.Start(lifetime, path)
+		if err != nil {
+			common.FatalLog(common.LogText("cannot start private PlusVibe gateway: %s", err.Error()))
+			return
+		}
+	} else {
+		startGatewayWorkers(host)
+	}
+
+	serveGateway(host, startTime, hub)
+}
+
+func startGatewayWorkers(host string) {
 	if common.RedisEnabled {
 		// for compatibility with old versions
 		common.MemoryCacheEnabled = true
@@ -202,7 +221,6 @@ func main() {
 		model.InitBatchUpdater()
 	}
 
-	host := os.Getenv("HOST")
 	if !common.HubRelayPrivacy && os.Getenv("ENABLE_PPROF") == "true" {
 		gopool.Go(func() {
 			log.Println(http.ListenAndServe(net.JoinHostPort(host, "8005"), nil))
@@ -216,7 +234,9 @@ func main() {
 			common.SysError(common.LogText("start pyroscope error : %v", err))
 		}
 	}
+}
 
+func serveGateway(host string, startTime time.Time, hub *plusvibe.Relay) {
 	// Initialize HTTP server
 	server := gin.New()
 	if err := middleware.ConfigureTrustedProxies(server); err != nil {
@@ -229,17 +249,23 @@ func main() {
 	server.Use(middleware.RequestId())
 	server.Use(middleware.Version())
 	server.Use(middleware.I18n())
-	middleware.SetUpLogger(server)
+	if hub == nil {
+		middleware.SetUpLogger(server)
+	}
 	if !common.HubRelayPrivacy {
 		InjectUmamiAnalytics()
 		InjectGoogleAnalytics()
 	}
 
 	// 设置路由
-	router.SetRouter(server, router.WebAssets{
-		BuildFS:   buildFS,
-		IndexPage: indexPage,
-	})
+	if hub != nil {
+		hub.Mount(server)
+	} else {
+		router.SetRouter(server, router.WebAssets{
+			BuildFS:   buildFS,
+			IndexPage: indexPage,
+		})
+	}
 	var port = os.Getenv("PORT")
 	if port == "" {
 		port = strconv.Itoa(*common.Port)
