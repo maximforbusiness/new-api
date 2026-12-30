@@ -276,6 +276,10 @@ func serveGateway(host string, startTime time.Time, hub *plusvibe.Relay) {
 		Handler: server,
 	}
 
+	if hub != nil {
+		hub.HardenServer(srv)
+	}
+
 	go func() {
 		if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			common.FatalLog(common.LogText("failed to start HTTP server: %s", err.Error()))

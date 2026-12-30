@@ -52,7 +52,9 @@ func (r *Relay) control(w http.ResponseWriter, req *http.Request) {
 	switch req.Method + " " + req.URL.Path {
 	case "GET /status":
 		b := r.current.Load()
-		result = map[string]any{"read_only": r.monitor, "paused": r.paused.Load(), "fresh_and_active": r.active(b), "book": b}
+		result = map[string]any{"read_only": r.monitor, "paused": r.pause.Load() != nil, "fresh_and_active": r.active(b), "book": b,
+			"anti_abuse": map[string]uint64{"throttled": r.guard.throttled.Load(), "access_denied": r.guard.denied.Load(), "oversized": r.guard.oversized.Load(), "exposure_stops": r.guard.budgetStops.Load()},
+		}
 	case "GET /pending":
 		after := req.URL.Query().Get("after")
 		if after != "" && !operationID.MatchString(after) {
@@ -71,14 +73,16 @@ func (r *Relay) control(w http.ResponseWriter, req *http.Request) {
 			return
 		}
 		if req.URL.Path == "/pause" {
-			r.paused.Store(true)
+			r.pause.Store(&pauseMarker{})
 		} else {
+			before := r.pause.Load()
 			if err := r.refresh(req.Context()); err != nil {
 				w.WriteHeader(503)
 				return
 			}
-			if req.URL.Path == "/resume" {
-				r.paused.Store(false)
+			if req.URL.Path == "/resume" && !r.pause.CompareAndSwap(before, nil) {
+				w.WriteHeader(409)
+				return
 			}
 		}
 		common.SysLog(common.LogText("PlusVibe operator action: %s", req.URL.Path))
@@ -98,7 +102,7 @@ func (r *Relay) control(w http.ResponseWriter, req *http.Request) {
 		common.SysLog(common.LogText("PlusVibe operator request: %s operation=%s", req.URL.Path, id))
 		if req.URL.Path == "/waive" {
 			// The operator accepts the loss. Preserve evidence and never permit a later debit.
-			if !r.paused.Load() || model.WaiveHubCharge(id) != nil {
+			if r.pause.Load() == nil || model.WaiveHubCharge(id) != nil {
 				w.WriteHeader(409)
 				return
 			}

@@ -1775,10 +1775,13 @@ func TestPostTextConsumeQuotaLogsMissingUsageAsStructuredContent(t *testing.T) {
 
 func TestHubChargeDatabaseMatrix(t *testing.T) {
 	runBillingDatabaseMatrix(t, func(t *testing.T, db, logs *gorm.DB) {
-		require.NoError(t, db.AutoMigrate(&model.HubCharge{}))
+		require.NoError(t, db.AutoMigrate(&model.HubCharge{}, &model.Option{}))
+		scale := model.Option{Key: "QuotaPerUnit", Value: "100000000"}
+		require.NoError(t, db.Create(&scale).Error)
+		t.Cleanup(func() { require.NoError(t, db.Delete(&scale).Error) })
 		user := model.User{Username: "hub-wallet", Group: "default", Quota: 700_000_000}
 		require.NoError(t, db.Create(&user).Error)
-		token := model.Token{UserId: user.Id, Key: "hubtestwallet", RemainQuota: 600_000_000}
+		token := model.Token{UserId: user.Id, Key: "hubtestwallet", ExpiredTime: time.Now().Add(time.Hour).Unix(), RemainQuota: 600_000_000}
 		require.NoError(t, db.Create(&token).Error)
 		t.Cleanup(func() {
 			require.NoError(t, db.Where("user_id = ?", user.Id).Delete(&model.HubCharge{}).Error)
@@ -1787,11 +1790,15 @@ func TestHubChargeDatabaseMatrix(t *testing.T) {
 		})
 		h := model.HubCharge{ID: "first", UserID: user.Id, TokenID: token.Id, Reserved: 400_000_000, Quote: "snapshot"}
 		const daily = 500_000_000
-		require.NoError(t, model.ReserveHubCharge(h, daily))
-		assert.ErrorIs(t, model.ReserveHubCharge(h, daily), model.ErrHubDuplicate)
+		const global = 2_000_000_000
+		require.NoError(t, db.Model(&scale).Update("value", "500000").Error)
+		assert.ErrorIs(t, model.ReserveHubCharge(h, daily, global), model.ErrHubExposure)
+		require.NoError(t, db.Model(&scale).Update("value", "100000000").Error)
+		require.NoError(t, model.ReserveHubCharge(h, daily, global))
+		assert.ErrorIs(t, model.ReserveHubCharge(h, daily, global), model.ErrHubDuplicate)
 		next := h
 		next.ID = "second"
-		assert.ErrorIs(t, model.ReserveHubCharge(next, daily), model.ErrHubBudget)
+		assert.ErrorIs(t, model.ReserveHubCharge(next, daily, global), model.ErrHubBudget)
 		require.NoError(t, model.BindHubPurchase(h.ID, "test-purchase"))
 		require.Error(t, model.StageHubUsage(h.ID, "wrong", "usage"))
 		require.NoError(t, model.StageHubUsage(h.ID, "test-purchase", "usage"))
@@ -1808,11 +1815,11 @@ func TestHubChargeDatabaseMatrix(t *testing.T) {
 		assert.Error(t, model.SettleHubCharge(h.ID, h.Reserved+1, 0, ""))
 		require.NoError(t, model.SettleHubCharge(h.ID, 10000, 6000, "usage"))
 		assert.Error(t, model.SettleHubCharge(h.ID, 10000, 6000, "usage"))
-		require.NoError(t, model.ReserveHubCharge(next, daily))
+		require.NoError(t, model.ReserveHubCharge(next, daily, global))
 		assert.Error(t, model.BindHubPurchase(next.ID, "test-purchase"))
 		require.NoError(t, model.SettleHubCharge(next.ID, 0, 0, ""))
 		next.ID = "disputed"
-		require.NoError(t, model.ReserveHubCharge(next, daily))
+		require.NoError(t, model.ReserveHubCharge(next, daily, global))
 		require.NoError(t, model.WaiveHubCharge(next.ID))
 		assert.Error(t, model.WaiveHubCharge(h.ID))
 		assert.Error(t, model.SettleHubCharge(next.ID, 0, 0, ""))
@@ -1821,9 +1828,9 @@ func TestHubChargeDatabaseMatrix(t *testing.T) {
 		assert.Equal(t, "waived", receipt.State)
 		next.ID = "too-large"
 		next.Reserved = daily
-		assert.ErrorIs(t, model.ReserveHubCharge(next, daily), model.ErrHubBudget)
+		assert.ErrorIs(t, model.ReserveHubCharge(next, daily, global), model.ErrHubBudget)
 		next.Reserved = token.RemainQuota
-		assert.ErrorIs(t, model.ReserveHubCharge(next, 800_000_000), model.ErrHubBudget)
+		assert.ErrorIs(t, model.ReserveHubCharge(next, 800_000_000, global), model.ErrHubBudget)
 		require.NoError(t, db.First(&user, user.Id).Error)
 		require.NoError(t, db.First(&token, token.Id).Error)
 		assert.Equal(t, 699_990_000, user.Quota)
@@ -1843,7 +1850,7 @@ func TestHubChargeDatabaseMatrix(t *testing.T) {
 				<-start
 				record := h
 				record.ID = id
-				result <- model.ReserveHubCharge(record, daily)
+				result <- model.ReserveHubCharge(record, daily, global)
 			}()
 		}
 		close(start)
@@ -1853,5 +1860,36 @@ func TestHubChargeDatabaseMatrix(t *testing.T) {
 		}
 		assert.NoError(t, a)
 		assert.ErrorIs(t, b, model.ErrHubBudget)
+		// 400M waived + 400M held + 10K settled. A different account cannot
+		// reuse the risk budget, including after the active hold crosses midnight.
+		other := model.User{Username: "secondhub", AffCode: "secondhub", Group: "default", Quota: 700_000_000}
+		require.NoError(t, db.Create(&other).Error)
+		otherKey := model.Token{UserId: other.Id, Key: "secondhubkey", ExpiredTime: time.Now().Add(time.Hour).Unix(), RemainQuota: 600_000_000}
+		require.NoError(t, db.Create(&otherKey).Error)
+		t.Cleanup(func() {
+			require.NoError(t, db.Where("user_id = ?", other.Id).Delete(&model.HubCharge{}).Error)
+			require.NoError(t, db.Unscoped().Delete(&otherKey).Error)
+			require.NoError(t, db.Unscoped().Delete(&other).Error)
+		})
+		require.NoError(t, db.Model(&model.HubCharge{}).Where("user_id = ? AND state = ?", user.Id, "held").Update("created_at", int64(1)).Error)
+		h2 := model.HubCharge{ID: "another", UserID: other.Id, TokenID: otherKey.Id, Reserved: 100_000_000}
+		assert.ErrorIs(t, model.ReserveHubCharge(h2, daily, 0), model.ErrHubExposure)
+		assert.ErrorIs(t, model.ReserveHubCharge(h2, daily, 900_009_999), model.ErrHubExposure)
+		require.NoError(t, model.ReserveHubCharge(h2, daily, 900_010_000))
+		require.NoError(t, model.SettleHubCharge(h2.ID, 0, 0, ""))
+		// Compete for the last 50M with both wallets still individually funded.
+		h.ID, h.Reserved = "a-final", 50_000_000
+		h2.ID, h2.Reserved = "b-final", 50_000_000
+		start = make(chan struct{})
+		for _, record := range []model.HubCharge{h, h2} {
+			go func() { <-start; result <- model.ReserveHubCharge(record, daily, 850_010_000) }()
+		}
+		close(start)
+		a, b = <-result, <-result
+		if a != nil {
+			a, b = b, a
+		}
+		assert.NoError(t, a)
+		assert.ErrorIs(t, b, model.ErrHubExposure)
 	})
 }

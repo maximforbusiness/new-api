@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -39,8 +40,12 @@ type transport func(*http.Request) (*http.Response, error)
 
 func (f transport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+func fixtureKey(label string) string {
+	return label + strings.Repeat("0", 48-len(label))
+}
+
 func samplePolicy() policy {
-	return policy{"trial-a", rates{500, 2000, 50, 500}, 3500, common.GetPointer(500), 10, 4, 128, 1, 1, nil, nil, Model}
+	return policy{Version: "trial-a", Retail: rates{500, 2000, 50, 500}, Margin: 3500, Overhead: common.GetPointer(500), Daily: 10, GlobalDaily: 20, PerCall: 4, MaxOutput: 128, UserID: 1, TokenID: 1, Name: Model}
 }
 
 func TestAccountPricing(t *testing.T) {
@@ -81,9 +86,11 @@ func TestPrivateRelay(t *testing.T) {
 	require.NoError(t, err)
 	sql.SetMaxOpenConns(1)
 	t.Cleanup(func() { require.NoError(t, sql.Close()) })
-	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.HubCharge{}, &model.Log{}))
+	require.NoError(t, db.AutoMigrate(&model.User{}, &model.Token{}, &model.HubCharge{}, &model.Log{}, &model.Option{}))
+	require.NoError(t, db.Create(&model.Option{Key: "QuotaPerUnit", Value: "100000000"}).Error)
+	expires := time.Now().Add(time.Hour).Unix()
 	require.NoError(t, db.Create(&model.User{Username: "synthetic", Quota: 20 * units, Group: "default"}).Error)
-	require.NoError(t, db.Create(&model.Token{UserId: 1, Key: "privateclient", RemainQuota: 20 * units, ModelLimitsEnabled: true, ModelLimits: Model}).Error)
+	require.NoError(t, db.Create(&model.Token{UserId: 1, ExpiredTime: expires, Key: fixtureKey("privateclient"), RemainQuota: 20 * units, ModelLimitsEnabled: true, ModelLimits: Model}).Error)
 	var calls int
 	var rid string
 	var historyMismatch bool
@@ -152,7 +159,7 @@ func TestPrivateRelay(t *testing.T) {
 	engine := gin.New()
 	engine.Use(middleware.RequestId())
 	r.Mount(engine)
-	client, expected := "privateclient", ""
+	client, expected := fixtureKey("privateclient"), ""
 	send := func(payload, id string) *httptest.ResponseRecorder {
 		path := "/v1/chat/completions"
 		if strings.Contains(payload, `"input"`) {
@@ -183,20 +190,30 @@ func TestPrivateRelay(t *testing.T) {
 	for _, tc := range []struct {
 		key    string
 		status int
-	}{{"", 401}, {"Bearer sk-expiredfixture", 401}, {"Bearer sk-noaccess", 403}, {"Bearer sk-unlimited", 403}, {"Bearer sk-privateclient", 200}} {
-		if tc.status == 403 || strings.Contains(tc.key, "expired") {
-			tok := model.Token{UserId: 1, Key: strings.TrimPrefix(tc.key, "Bearer sk-"), RemainQuota: 10 * units, ModelLimitsEnabled: true, ModelLimits: Model}
-			if strings.Contains(tc.key, "expired") {
+	}{
+		{"", 401}, {"expired", 401}, {"permanent", 401}, {"revoked", 401},
+		{"noaccess", 403}, {"unlimited", 403}, {"privateclient", 200},
+	} {
+		if tc.key != "" && tc.status != 200 {
+			tok := model.Token{UserId: 1, ExpiredTime: expires, Key: fixtureKey(tc.key), RemainQuota: 10 * units, ModelLimitsEnabled: true, ModelLimits: Model}
+			switch tc.key {
+			case "expired":
 				tok.ExpiredTime = 1
-			} else if strings.Contains(tc.key, "unlimited") {
+			case "permanent":
+				tok.ExpiredTime = -1
+			case "revoked":
+				tok.Status = common.TokenStatusDisabled
+			case "unlimited":
 				tok.UnlimitedQuota = true
-			} else {
+			case "noaccess":
 				tok.ModelLimits = "other"
 			}
 			require.NoError(t, db.Create(&tok).Error)
 		}
 		req := httptest.NewRequest("GET", "/v1/models", nil)
-		req.Header.Set("Authorization", tc.key)
+		if tc.key != "" {
+			req.Header.Set("Authorization", "Bearer sk-"+fixtureKey(tc.key))
+		}
 		w := httptest.NewRecorder()
 		engine.ServeHTTP(w, req)
 		assert.Equal(t, tc.status, w.Code)
@@ -278,9 +295,9 @@ func TestPrivateRelay(t *testing.T) {
 	assert.False(t, r.reconcile(t.Context(), disputed))
 	historyMismatch = false
 	require.NoError(t, db.Create(&model.User{Username: "another", AffCode: "another", Quota: 20 * units, Group: "default"}).Error)
-	second := model.Token{UserId: 2, Key: "otherbuyer", RemainQuota: 20 * units, ModelLimitsEnabled: true, ModelLimits: Model}
+	second := model.Token{UserId: 2, ExpiredTime: expires, Key: fixtureKey("otherbuyer"), RemainQuota: 20 * units, ModelLimitsEnabled: true, ModelLimits: Model}
 	require.NoError(t, db.Create(&second).Error)
-	sibling := model.Token{UserId: 1, Key: "sibling", RemainQuota: 20 * units, ModelLimitsEnabled: true, ModelLimits: Model}
+	sibling := model.Token{UserId: 1, ExpiredTime: expires, Key: fixtureKey("sibling"), RemainQuota: 20 * units, ModelLimitsEnabled: true, ModelLimits: Model}
 	require.NoError(t, db.Create(&sibling).Error)
 	config.Customers = []customer{{1, 1}, {2, second.Id}, {1, sibling.Id}}
 	config.UserID, config.TokenID = 0, 0
@@ -299,18 +316,18 @@ func TestPrivateRelay(t *testing.T) {
 		engine.ServeHTTP(w, req)
 		return w
 	}
-	assert.Equal(t, 404, receipt("otherbuyer").Code)
-	assert.Equal(t, 404, receipt("sibling").Code)
-	assert.Contains(t, receipt("privateclient").Body.String(), `"state":"held"`)
+	assert.Equal(t, 404, receipt(second.Key).Code)
+	assert.Equal(t, 404, receipt(sibling.Key).Code)
+	assert.Contains(t, receipt(client).Body.String(), `"state":"held"`)
 	require.True(t, r.reconcile(t.Context(), disputed))
 	assert.False(t, r.reconcile(t.Context(), disputed))
-	got := receipt("privateclient")
+	got := receipt(client)
 	require.Equal(t, 200, got.Code)
 	assert.Contains(t, got.Body.String(), `"charged_rub":"0.00010000"`)
 	assert.NotContains(t, got.Body.String(), rid)
 	assert.NotContains(t, got.Body.String(), "garnet")
 	assert.Equal(t, 8, calls)
-	client = "otherbuyer"
+	client = second.Key
 	r.monitor = true
 	assert.Equal(t, 503, send(chat, id).Code)
 	r.monitor = false
@@ -346,6 +363,190 @@ func TestPrivateRelay(t *testing.T) {
 	assert.Equal(t, 204, control("/resume", "/resume"))
 	assert.Equal(t, 9, calls)
 
+	// Enforce both the declared size and actual bytes, before any supplier call.
+	for _, length := range []int64{maxEnvelopeBytes + 1, -1} {
+		req := httptest.NewRequest("POST", "/v1/responses", strings.NewReader(strings.Repeat(" ", maxEnvelopeBytes)+responses))
+		req.ContentLength = length
+		req.Header.Set("Authorization", "Bearer "+client)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Idempotency-Key", uuid.NewString())
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+		require.Equal(t, 413, w.Code)
+	}
+	config.GlobalDaily = 4
+	rawPolicy, err = common.Marshal(config)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(r.path, rawPolicy, 0600))
+	require.NoError(t, r.refresh(t.Context()))
+	expected = ""
+	w = send(responses, uuid.NewString())
+	assert.Equal(t, 503, w.Code)
+	assert.Empty(t, w.Header().Get("X-Hub-Operation"))
+	assert.Equal(t, 9, calls)
+	status := httptest.NewRecorder()
+	r.control(status, httptest.NewRequest("GET", "/status", nil))
+	assert.Equal(t, int64(2), ojson.Get(status.Body.String(), "anti_abuse.oversized").Int())
+	assert.Equal(t, int64(1), ojson.Get(status.Body.String(), "anti_abuse.exposure_stops").Int())
+
+	// A second emergency stop while resume is waiting for pricing must win.
+	require.Equal(t, 204, control("/pause", "/pause"))
+	original := r.client.Transport
+	r.client.Transport = transport(func(req *http.Request) (*http.Response, error) {
+		require.Equal(t, 204, control("/pause", "/pause"))
+		return original.RoundTrip(req)
+	})
+	assert.Equal(t, 409, control("/resume", "/resume"))
+	assert.False(t, r.active(r.current.Load()))
+}
+
+func TestHubIngress(t *testing.T) {
+	r := &Relay{}
+	engine := gin.New()
+	engine.Use(middleware.RequestId())
+	r.Mount(engine)
+	for _, path := range []string{"/api/user/login", "/v1/messages", "/v1/models/", "/v1/realtime", "/status", "/pause"} {
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, httptest.NewRequest("GET", path, nil))
+		assert.Equal(t, 404, w.Code, path)
+		assert.Equal(t, "no-store", w.Header().Get("Cache-Control"))
+	}
+	const route = "/v1/models"
+	bearer := "Bearer sk-" + fixtureKey("untrusted")
+	for i, header := range []string{"", "Authorization", "X-Api-Key", "X-Goog-Api-Key", "Mj-Api-Secret", "Sec-WebSocket-Protocol", "query", "suffix", "short", "cookie", ""} {
+		req := httptest.NewRequest("GET", route, nil)
+		req.RemoteAddr = "127.0.0.1:45671"
+		req.Header.Set("X-Forwarded-For", "192.0.2."+strconv.Itoa(i+1))
+		req.Header.Set("Authorization", bearer)
+		switch header {
+		case "":
+			req.Header.Del("Authorization")
+		case "query":
+			req.URL.RawQuery = "key=hidden"
+		case "suffix":
+			req.Header.Set("Authorization", bearer+"-1")
+		case "short":
+			req.Header.Set("Authorization", "Bearer sk-tooShort")
+		case "cookie":
+			req.Header.Del("Authorization")
+			req.Header.Set("Cookie", "session=hidden")
+		default:
+			req.Header.Add(header, bearer)
+		}
+		w := httptest.NewRecorder()
+		engine.ServeHTTP(w, req)
+		if i < 10 {
+			require.Equal(t, 401, w.Code, header)
+		} else {
+			require.Equal(t, 429, w.Code)
+			assert.Equal(t, "60", w.Header().Get("Retry-After"))
+		}
+		assert.NotContains(t, w.Body.String(), "hidden")
+		assert.NotContains(t, w.Body.String(), bearer)
+	}
+	w := httptest.NewRecorder()
+	r.control(w, httptest.NewRequest("GET", "/status", nil))
+	assert.Equal(t, int64(10), ojson.Get(w.Body.String(), "anti_abuse.access_denied").Int())
+	assert.Equal(t, int64(1), ojson.Get(w.Body.String(), "anti_abuse.throttled").Int())
+}
+
+func TestHubParallelAdmission(t *testing.T) {
+	var a admission
+	a.limiter.Init(0)
+	engine := gin.New()
+	// Simulate the verified identity supplied by TokenAuth. Hold connections
+	// until explicitly cancelled, without touching a database or supplier.
+	entered := make(chan struct{}, 17)
+	engine.Use(a.ingress, func(c *gin.Context) {
+		token, _ := strconv.Atoi(c.Param("key"))
+		c.Set("id", (token-1)/3+1)
+		c.Set("token_id", token)
+		c.Set("token_key", fixtureKey("valid"))
+		c.Set("token_expired_time", time.Now().Add(time.Hour).Unix())
+	}, a.authenticated)
+	for _, path := range []string{"/chat/:key", "/responses/:key"} {
+		engine.POST(path, func(c *gin.Context) {
+			entered <- struct{}{}
+			<-c.Request.Context().Done()
+			c.Status(204)
+		})
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	results := make(chan int, 17)
+	start := func(path string, want int) {
+		go func() {
+			req := httptest.NewRequestWithContext(ctx, "POST", path, nil)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Authorization", "Bearer "+fixtureKey("valid"))
+			w := httptest.NewRecorder()
+			engine.ServeHTTP(w, req)
+			results <- w.Code
+		}()
+		select {
+		case <-entered:
+			require.Equal(t, 204, want, path)
+		case status := <-results:
+			require.Equal(t, want, status, path)
+		}
+	}
+	for i := range 4 {
+		first := strconv.Itoa(i*3 + 1)
+		start("/chat/"+first, 204)
+		start("/responses/"+first, 204)
+		start("/chat/"+first, 429)
+		for range 2 {
+			start("/chat/"+strconv.Itoa(i*3+2), 204)
+		}
+		start("/responses/"+strconv.Itoa(i*3+3), 429)
+	}
+	start("/responses/13", 429)
+	cancel()
+	for range 16 {
+		require.Equal(t, 204, <-results)
+	}
+	req := httptest.NewRequestWithContext(ctx, "POST", "/chat/1", nil)
+	req.Header.Set("Authorization", "Bearer "+fixtureKey("valid"))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	engine.ServeHTTP(w, req)
+	assert.Equal(t, 204, w.Code)
+}
+
+func TestHubRateLimits(t *testing.T) {
+	var a admission
+	a.limiter.Init(0)
+	engine := gin.New()
+	engine.Use(a.ingress, func(c *gin.Context) {
+		c.Set("id", 1)
+		c.Set("token_id", 1)
+		if c.FullPath() == "/responses" {
+			c.Set("token_id", 2)
+		}
+		c.Set("token_key", fixtureKey("valid"))
+		c.Set("token_expired_time", time.Now().Add(time.Hour).Unix())
+	}, a.authenticated)
+	for _, path := range []string{"/chat", "/responses"} {
+		engine.POST(path, func(c *gin.Context) { c.Status(204) })
+	}
+	for _, tc := range []struct {
+		path          string
+		count, status int
+	}{
+		{"/chat", 40, 204}, {"/responses", 19, 204}, {"/chat", 1, 429}, {"/responses", 1, 429},
+	} {
+		for range tc.count {
+			req := httptest.NewRequest("POST", tc.path, nil)
+			req.Header.Set("Authorization", "Bearer "+fixtureKey("valid"))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			engine.ServeHTTP(w, req)
+			require.Equal(t, tc.status, w.Code)
+			if tc.status == 429 {
+				assert.Equal(t, "60", w.Header().Get("Retry-After"))
+			}
+		}
+	}
 }
 
 func TestStartRequiresPrivateCredentialsAndRUB(t *testing.T) {
@@ -401,13 +602,24 @@ func TestStartRequiresPrivateCredentialsAndRUB(t *testing.T) {
 	_, err = Start(ctx, p)
 	require.ErrorContains(t, err, "control")
 	t.Setenv("HUB_PLUSVIBE_CONTROL_DIR", dir)
+	require.NoError(t, os.Chmod(p, 0644))
+	_, err = Start(ctx, p)
+	require.ErrorContains(t, err, "policy")
+	require.NoError(t, os.Chmod(p, 0600))
+	config.GlobalDaily = 0
+	noLimit, err := common.Marshal(config)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(p, noLimit, 0600))
+	_, err = Start(ctx, p)
+	require.ErrorContains(t, err, "global_daily_rub")
+	require.NoError(t, os.WriteFile(p, b, 0600))
 	require.NoError(t, os.Chmod(dir, 0755))
 	_, err = Start(ctx, p)
 	require.ErrorContains(t, err, "private control")
 	require.NoError(t, os.Chmod(dir, 0700))
 	r, err = Start(ctx, p)
 	require.NoError(t, err)
-	assert.True(t, r.paused.Load())
+	assert.NotNil(t, r.pause.Load())
 }
 
 func TestPublicModelInResponses(t *testing.T) {
@@ -463,6 +675,12 @@ func TestMonitorRoutes(t *testing.T) {
 	r.monitor = false
 	require.NoError(t, r.refresh(t.Context()))
 	assert.Len(t, r.current.Load().Quotes, 1)
+	config.GlobalDaily = 0
+	raw, err = common.Marshal(config)
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(r.path, raw, 0600))
+	require.Error(t, r.refresh(t.Context()))
+	assert.Nil(t, r.current.Load())
 	u, err := measure(ojson.Parse(`{"prompt_tokens":1000000,"completion_tokens":1,"total_tokens":1000001}`), false, 128, 1048576)
 	require.NoError(t, err)
 	assert.Equal(t, 1000000, u.Input)

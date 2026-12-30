@@ -30,7 +30,7 @@ const (
 	pin   = Model + ":garnet"
 	base  = "https://plusvibeapi.ru/v1"
 	// 1 quota = 10^-8 RUB. A kopeck per million is one quota per token.
-	units        = 100_000_000
+	units        = model.HubUnitsPerRUB
 	contextLimit = 600_000
 	flash1017    = "deepseek-v4.1-flash-1017"
 	pro0813      = "deepseek-v4-pro-0813"
@@ -68,18 +68,19 @@ type offer struct {
 }
 
 type policy struct {
-	Version   string     `json:"version"`
-	Retail    rates      `json:"kopecks_per_million"`
-	Margin    int        `json:"min_margin_bps"`
-	Overhead  *int       `json:"purchase_overhead_bps"`
-	Daily     int        `json:"daily_rub"`
-	PerCall   int        `json:"per_call_rub"`
-	MaxOutput uint       `json:"max_output"`
-	UserID    int        `json:"user_id"`
-	TokenID   int        `json:"token_id"`
-	Customers []customer `json:"customers,omitempty"`
-	Offers    []offer    `json:"offers,omitempty"`
-	Name      string     `json:"model,omitempty"`
+	Version     string     `json:"version"`
+	Retail      rates      `json:"kopecks_per_million"`
+	Margin      int        `json:"min_margin_bps"`
+	Overhead    *int       `json:"purchase_overhead_bps"`
+	Daily       int        `json:"daily_rub"`
+	GlobalDaily int        `json:"global_daily_rub,omitempty"`
+	PerCall     int        `json:"per_call_rub"`
+	MaxOutput   uint       `json:"max_output"`
+	UserID      int        `json:"user_id"`
+	TokenID     int        `json:"token_id"`
+	Customers   []customer `json:"customers,omitempty"`
+	Offers      []offer    `json:"offers,omitempty"`
+	Name        string     `json:"model,omitempty"`
 }
 
 type quote struct {
@@ -97,10 +98,15 @@ type priceBook struct {
 	Buyers   map[int]int
 }
 
+// A different identity for each operator pause; a pending resume must not
+// override a later emergency stop while it waits for pricing.
+type pauseMarker struct{ _ byte }
+
 type Relay struct {
+	guard     admission
 	path      string
 	monitor   bool
-	paused    atomic.Bool
+	pause     atomic.Pointer[pauseMarker]
 	refreshMu sync.Mutex
 	key       string
 	client    *http.Client
@@ -127,7 +133,7 @@ func (p policy) valid() bool {
 func loadPolicy(path string) (*priceBook, error) {
 	var p policy
 	info, err := os.Lstat(path)
-	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0022 != 0 || info.Size() > 1<<20 {
+	if err != nil || !info.Mode().IsRegular() || info.Mode().Perm()&0077 != 0 || info.Size() > 1<<20 {
 		return nil, badPrice
 	}
 	raw, err := os.ReadFile(path)
@@ -145,7 +151,7 @@ func loadPolicy(path string) (*priceBook, error) {
 	} else if p.Retail != (rates{}) {
 		return nil, badPrice
 	}
-	if p.Name != "" || len(p.Version) > 48 {
+	if p.Name != "" || len(p.Version) > 48 || p.GlobalDaily < 0 || p.GlobalDaily > 1_000_000 || p.GlobalDaily != 0 && p.GlobalDaily < p.PerCall {
 		return nil, badPrice
 	}
 	b := &priceBook{Policies: make(map[string]policy), Quotes: make(map[string]*quote), Buyers: make(map[int]int)}
@@ -189,7 +195,8 @@ func Start(ctx context.Context, path string) (*Relay, error) {
 		operation_setting.GetCurrencySymbol() != "₽" || operation_setting.GetGeneralSetting().CustomCurrencyExchangeRate != 1 {
 		return nil, errors.New("PlusVibe requires a private, exclusive loopback RUB gateway")
 	}
-	if _, err := loadPolicy(path); err != nil {
+	initial, err := loadPolicy(path)
+	if err != nil {
 		return nil, errors.New("invalid PlusVibe policy")
 	}
 	transport := &http.Transport{ResponseHeaderTimeout: 45 * time.Second, IdleConnTimeout: 70 * time.Second}
@@ -221,12 +228,17 @@ func Start(ctx context.Context, path string) (*Relay, error) {
 	if !r.monitor && os.Getenv("HUB_PLUSVIBE_CONTROL_DIR") == "" {
 		return nil, errors.New("live mode requires local control")
 	}
+	if !r.monitor && initial.Policies[Model].GlobalDaily == 0 {
+		return nil, errors.New("live mode requires global_daily_rub and a piloted route")
+	}
 	if err := model.DB.AutoMigrate(&model.HubCharge{}); err != nil {
 		return nil, err
 	}
 	r.client = &http.Client{Transport: transport, Timeout: 100 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	// Require a local resume after each live start, including restarts after a pause.
-	r.paused.Store(!r.monitor)
+	if !r.monitor {
+		r.pause.Store(&pauseMarker{})
+	}
 	if err := r.startControl(ctx); err != nil {
 		return nil, err
 	}
@@ -306,7 +318,7 @@ func (r *Relay) refresh(parent context.Context) (err error) {
 	for name, p := range book.Policies {
 		// Only 1214 has been piloted. Additional routes are preview-only
 		// until individually verified and explicitly admitted in code.
-		if !r.monitor && name != Model {
+		if !r.monitor && (name != Model || p.GlobalDaily == 0) {
 			continue
 		}
 		buy, err := p.purchase(body)
@@ -398,5 +410,5 @@ func (p policy) purchase(data []byte) (rates, error) {
 }
 
 func (r *Relay) active(b *priceBook) bool {
-	return b != nil && !r.paused.Load() && b == r.current.Load() && time.Since(b.Checked) >= 0 && time.Since(b.Checked) < 90*time.Second
+	return b != nil && r.pause.Load() == nil && b == r.current.Load() && time.Since(b.Checked) >= 0 && time.Since(b.Checked) < 90*time.Second
 }

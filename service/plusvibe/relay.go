@@ -8,7 +8,7 @@ import (
 	"io"
 	"maps"
 	"slices"
-	"strings"
+	"time"
 
 	"github.com/MoeForge/moego/ojson"
 	"github.com/QuantumNous/new-api/common"
@@ -24,15 +24,13 @@ import (
 // Mount on a dedicated router: no second distributor, channel tests, wallet
 // spenders, debug or admin endpoints are reachable on this listener.
 func (r *Relay) Mount(engine *gin.Engine) {
-	api := engine.Group("/v1", func(c *gin.Context) {
-		c.Header("Cache-Control", "no-store")
-		auth := strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer ")
-		if c.Request.URL.RawQuery != "" || len(c.Request.Header.Values("Authorization")) != 1 || auth == c.GetHeader("Authorization") ||
-			strings.TrimSpace(auth) == "" || auth == "midjourney-proxy" || strings.Contains(strings.TrimPrefix(auth, "sk-"), "-") ||
-			len(c.Request.Header.Values("Sec-WebSocket-Protocol")) != 0 || c.GetHeader("X-Api-Key") != "" || c.GetHeader("X-Goog-Api-Key") != "" || c.GetHeader("Mj-Api-Secret") != "" {
-			c.AbortWithStatus(401)
-		}
-	}, middleware.SystemPerformanceCheck(), middleware.TokenAuth(), r.authorize)
+	// Gin otherwise accepts forwarding headers from loopback by default.
+	engine.ForwardedByClientIP = false
+	engine.TrustedPlatform = ""
+	engine.RedirectTrailingSlash = false
+	r.guard.limiter.Init(time.Minute)
+	engine.Use(r.guard.ingress)
+	api := engine.Group("/v1", middleware.SystemPerformanceCheck(), middleware.TokenAuth(), r.guard.authenticated, r.authorize)
 	api.GET("/models", func(c *gin.Context) {
 		book := r.current.Load()
 		entries := []gin.H{}
@@ -206,7 +204,11 @@ func (r *Relay) handle(c *gin.Context) {
 	id := fmt.Sprintf("%x", sha256.Sum256([]byte(fmt.Sprintf("%d:%s", q.Policy.UserID, nonce))))
 	responses := c.Request.URL.Path == "/v1/responses"
 	data, stream, limit, err := q.envelope(c, responses)
-	if err != nil || len(data) > 4<<20 {
+	if len(data) > maxEnvelopeBytes {
+		reject(c, 413, "request too large")
+		return
+	}
+	if err != nil {
 		reject(c, 400, "invalid model or output limit or request size")
 		return
 	}
@@ -226,9 +228,12 @@ func (r *Relay) handle(c *gin.Context) {
 		return
 	}
 	hold := model.HubCharge{ID: id, UserID: q.Policy.UserID, TokenID: q.Policy.TokenID, Reserved: reserved, Quote: string(snapshot)}
-	err = model.ReserveHubCharge(hold, q.Policy.Daily*units)
+	err = model.ReserveHubCharge(hold, q.Policy.Daily*units, q.Policy.GlobalDaily*units)
 	if err != nil {
 		switch {
+		case errors.Is(err, model.ErrHubExposure):
+			r.guard.budgetStops.Add(1)
+			reject(c, 503, "route unavailable")
 		case errors.Is(err, model.ErrHubBudget):
 			reject(c, 402, "insufficient available funds or daily limit")
 		case errors.Is(err, model.ErrHubDuplicate):

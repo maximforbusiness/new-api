@@ -2,11 +2,15 @@ package model
 
 import (
 	"errors"
+	"strconv"
+	"sync"
 	"time"
 
 	"github.com/QuantumNous/new-api/common"
 	"gorm.io/gorm"
 )
+
+const HubUnitsPerRUB = 100_000_000
 
 // HubCharge is the primary ledger. Unlike consume logs it cannot be disabled,
 // pruned with telemetry, or written to a second DB outside the wallet transaction.
@@ -26,8 +30,11 @@ type HubCharge struct {
 }
 
 var (
-	ErrHubBudget    = errors.New("insufficient hub budget")
-	ErrHubDuplicate = errors.New("hub operation already exists")
+	// SQLite has no row locks. Serialize admissions on its exclusive gateway.
+	hubSQLiteAdmission sync.Mutex
+	ErrHubExposure     = errors.New("hub exposure limit reached")
+	ErrHubBudget       = errors.New("insufficient hub budget")
+	ErrHubDuplicate    = errors.New("hub operation already exists")
 )
 
 // Lock in the same order on admission and settlement. Holds reduce available
@@ -43,17 +50,34 @@ func hubWallet(tx *gorm.DB, userID, tokenID int) (User, Token, error) {
 	return user, token, err
 }
 
-func ReserveHubCharge(h HubCharge, dailyLimit int) error {
+func ReserveHubCharge(h HubCharge, dailyLimit, globalLimit int) error {
+	if globalLimit <= 0 || globalLimit > common.MaxWalletQuota {
+		return ErrHubExposure
+	}
 	if h.ID == "" || h.UserID <= 0 || h.TokenID <= 0 || h.Reserved <= 0 || h.Reserved > common.MaxQuota || dailyLimit <= 0 || dailyLimit > common.MaxWalletQuota || h.Charge != 0 {
 		return ErrHubBudget
 	}
+	if common.UsingMainDatabase(common.DatabaseTypeSQLite) {
+		hubSQLiteAdmission.Lock()
+		defer hubSQLiteAdmission.Unlock()
+	}
 	return DB.Transaction(func(tx *gorm.DB) error {
+		// Serialize across different wallets before taking any balance snapshot.
+		// The currency option must exist on a dedicated RUB gateway. Settlement
+		// and waiver can only reduce or preserve exposure, never increase it.
+		var scale Option
+		if err := lockForUpdate(tx).Where(&Option{Key: "QuotaPerUnit"}).Take(&scale).Error; err != nil {
+			return err
+		}
+		if value, err := strconv.ParseFloat(scale.Value, 64); err != nil || value != HubUnitsPerRUB {
+			return ErrHubExposure
+		}
 		user, token, err := hubWallet(tx, h.UserID, h.TokenID)
 		if err != nil {
 			return err
 		}
 		now := time.Now().In(time.FixedZone("MSK", 10800))
-		if user.Status != common.UserStatusEnabled || user.DeletedAt.Valid || token.DeletedAt.Valid || token.Status != common.TokenStatusEnabled || token.UnlimitedQuota || token.ExpiredTime != -1 && token.ExpiredTime <= now.Unix() {
+		if user.Status != common.UserStatusEnabled || user.DeletedAt.Valid || token.DeletedAt.Valid || token.Status != common.TokenStatusEnabled || token.UnlimitedQuota || token.ExpiredTime <= now.Unix() {
 			return ErrHubBudget
 		}
 		var duplicate int64
@@ -75,6 +99,17 @@ func ReserveHubCharge(h HubCharge, dailyLimit int) error {
 		}
 		if user.Quota < h.Reserved || token.RemainQuota < h.Reserved || int64(user.Quota-h.Reserved) < totals.Wallet || int64(token.RemainQuota-h.Reserved) < totals.KeyHeld || int64(dailyLimit-h.Reserved) < totals.Spent {
 			return ErrHubBudget
+		}
+		// Conservative exposure, not the supplier invoice. Include unresolved
+		// holds across midnight and count waived work at the original reserve
+		// for its admission day. Releasing a known rejection costs nothing.
+		var exposure int64
+		err = tx.Model(&HubCharge{}).Select(`COALESCE(SUM(CASE WHEN state IN ('held','waived') THEN reserved ELSE charge END),0)`).Where("created_at >= ? OR state = ?", day, "held").Scan(&exposure).Error
+		if err != nil {
+			return err
+		}
+		if exposure < 0 || exposure > int64(globalLimit-h.Reserved) {
+			return ErrHubExposure
 		}
 		h.State = "held"
 		h.CreatedAt = now.Unix()
